@@ -48,6 +48,10 @@
   .transport-status[data-kind="http"] { border-color: #fbbf24; background: #422006; color: #fef3c7; }
   .transport-status[data-kind="https"] { border-color: #4ade80; background: #052e16; color: #dcfce7; }
   @media (max-width: 1100px) { .transport-status { margin-left: 16px; margin-right: 16px; } }
+  .connection-journal-filters { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+  .connection-journal-filters label { display:grid; gap:4px; }
+  .journal-table { margin-top: 12px; max-height: 55vh; overflow: auto; }
+  .journal-table td { overflow-wrap: anywhere; }
   .login-security-alert { white-space: pre-line; max-height: 250px; overflow-y: auto; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 20px; max-width: 420px; width: 90%; }
   dialog::backdrop { background: #000a; }
@@ -118,12 +122,27 @@
   </div>
 
   <div class="card">
-    <h2>Журнал неудачных входов</h2>
+    <h2>Журнал входов</h2>
     <p class="muted">До 10 000 записей за 30 дней. Видимый серверу IP может быть адресом прокси.</p>
     <button id="journalRefresh" class="ghost">Обновить</button>
     <button id="journalMore" class="ghost" style="display:none">Показать ещё</button>
-    <pre id="journalContent" class="login-security-alert" role="status">Нажмите «Обновить».</pre>
+    <p id="journalStatus" class="muted" role="status" aria-live="polite">Нажмите «Обновить».</p>
+      <div class="table-wrap journal-table"><table class="table"><thead><tr><th scope="col">Время</th><th scope="col">Результат</th><th scope="col">Логин</th><th scope="col">IP</th></tr></thead><tbody id="journalContent"></tbody></table></div>
   </div>
+  <div class="card"><h2>Журнал подключений</h2>
+<form id="connectionJournalFilter" class="connection-journal-filters">
+<label>С даты <input id="connectionJournalFrom" type="date"></label>
+<label>По дату <input id="connectionJournalTo" type="date"></label>
+<label>Пользователь <input id="connectionJournalUser" maxlength="100"></label>
+<label>Подключение <input id="connectionJournalName" maxlength="100"></label>
+<label>Тип <select id="connectionJournalType"><option value="">Все</option><option value="rdp">RDP</option><option value="rustdesk">RustDesk</option><option value="anydesk">AnyDesk</option><option value="ssh">SSH</option><option value="sftp">SFTP</option><option value="web">Веб</option></select></label>
+<label>Результат <select id="connectionJournalResult"><option value="">Все</option><option value="connected">Подключено</option><option value="failed">Ошибка</option><option value="unknown">Неизвестно</option><option value="pending">Нет данных</option></select></label>
+<button type="submit">Найти</button></form>
+<p class="muted">Данные сообщает клиент: запись может отсутствовать или быть недостоверной. Для внешних программ и веб-входа результат может быть неизвестен.</p>
+<p id="connectionJournalStatus" role="status" aria-live="polite"></p>
+<div class="table-wrap journal-table"><table class="table"><thead><tr><th>Начало</th><th>Пользователь</th><th>Подключение</th><th>Тип</th><th>Результат</th><th>Окончание</th><th>Длительность</th></tr></thead><tbody id="connectionJournalBody"></tbody></table></div>
+<button type="button" id="connectionJournalMore" hidden>Показать ещё</button>
+</div>
   <div class="card">
     <h2>Создать учётную запись</h2>
     <div class="row">
@@ -162,6 +181,7 @@
 </dialog>
 
 <script src="password-strength.js"></script>
+<script src="connection-journal.js"></script>
 <script>
 'use strict';
 const transportStatus = document.getElementById('transportStatus');
@@ -205,7 +225,8 @@ async function login() {
 }
 
 function logout() {
-  token = null; me = null; $('journalContent').textContent = ''; $('journalMore').style.display = 'none'; journalCursor = null; journalRequest++; $('loginSecurityAlert').style.display = 'none'; sessionStorage.removeItem('rdp_admin_token');
+  connectionJournalUI?.reset();
+  token = null; me = null; $('journalContent').textContent = ''; $('journalStatus').textContent = ''; $('journalMore').style.display = 'none'; journalCursor = null; journalRequest++; $('loginSecurityAlert').style.display = 'none'; sessionStorage.removeItem('rdp_admin_token');
   $('appView').style.display = 'none'; $('requiredPasswordView').style.display = 'none'; $('requiredPasswordForm').reset(); $('requiredError').textContent = ''; $('lPass').value = ''; $('loginView').style.display = 'block';
 }
 
@@ -340,31 +361,38 @@ async function loadLoginJournal(append = false) {
   const request = ++journalRequest;
   const cursor = append ? journalCursor : null;
   if (append && !cursor) return;
-  if (!append) { journalCursor = null; $('journalContent').textContent = 'Загрузка…'; $('journalMore').style.display = 'none'; }
+  if (!append) { journalCursor = null; $('journalContent').textContent = ''; $('journalStatus').textContent = 'Загрузка…'; $('journalMore').style.display = 'none'; }
   try {
-    const response = await fetch('' + '/api/security/login-journal' + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+    const response = await fetch('' + '/api/security/login-journal?includeSuccess=1' + (cursor ? '&before=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
     if (!response.ok) throw new Error('unavailable');
     const data = await response.json();
     if (token !== activeToken || me !== activeUser || request !== journalRequest) return;
     if (!Array.isArray(data.events) || data.events.length > 200 || (data.nextCursor !== null && (!Number.isSafeInteger(data.nextCursor) || data.nextCursor <= 0))) throw new Error('invalid');
     const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
-    const lines = data.events.map(event => {
+    const rows = document.createDocumentFragment();
+    for (const event of data.events) {
       const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
-      return `${time} — ${event.kind === 'blocked' ? 'отклонён ограничителем' : 'неудачный вход'} — логин: ${safe(event.username) || 'не указан'} — IP: ${safe(event.ip) || 'неизвестен'}`;
-    });
-    const warning = data.writeFailed ? 'ВНИМАНИЕ: некоторые записи не удалось сохранить после запуска сервера.\n' : '';
-    $('journalContent').textContent = (append ? $('journalContent').textContent + '\n' : warning) + (lines.join('\n') || (append ? '' : 'Записей нет.'));
+      const kind = ({ success: 'Успешный вход', failed: 'Неудачный вход', blocked: 'Отклонён ограничителем' })[event.kind] || 'Неизвестно';
+      const row = document.createElement('tr');
+      for (const value of [time, kind, safe(event.username) || 'не указан', safe(event.ip) || 'неизвестен']) {
+        const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
+      }
+      rows.appendChild(row);
+    }
+    $('journalContent').appendChild(rows);
+    $('journalStatus').textContent = data.writeFailed ? 'ВНИМАНИЕ: некоторые записи не удалось сохранить после запуска сервера.' : (data.supportsSuccess !== true ? 'Сервер старой версии: успешные входы не сохраняются. Обновите сервер.' : (!append && !data.events.length ? 'Записей нет.' : ''));
     journalCursor = data.nextCursor;
     $('journalMore').style.display = journalCursor ? 'inline-block' : 'none';
   } catch {
     if (token !== activeToken || me !== activeUser || request !== journalRequest) return;
-    $('journalContent').textContent = 'Не удалось загрузить журнал. Проверьте соединение, авторизацию и версию сервера.';
+    $('journalStatus').textContent = 'Не удалось загрузить журнал. Проверьте соединение, авторизацию и версию сервера.';
     journalCursor = null; $('journalMore').style.display = 'none';
   }
 }
 $('journalRefresh').addEventListener('click', () => loadLoginJournal());
 $('journalMore').addEventListener('click', () => loadLoginJournal(true));
 
+const connectionJournalUI = window.initConnectionJournal({ baseUrl: () => '', session: () => ({ token, user: me }), isVisible: () => $('appView').style.display !== 'none' });
 $('btnLogin').addEventListener('click', login);
 $('lPass').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 $('btnLogout').addEventListener('click', logout);

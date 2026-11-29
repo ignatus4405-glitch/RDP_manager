@@ -2,7 +2,7 @@
 // Experimental direct RustDesk viewer for the desktop client.
 (function () {
   const $r = (id) => document.getElementById(id);
-  let attempt = 0;
+  let attempt = 0, selectedConnection = null, audit = null;
   let peerId = '';
   let serverAddress = '';
   let publicKey = '';
@@ -19,6 +19,7 @@
     $r('rustdeskStatus').dataset.kind = kind;
   }
   function dispose() {
+    audit?.ended(); audit = null;
     attempt++;
     credential = null;
     initialPassword = ''; savedPasswordCandidate = ''; inputRevision++;
@@ -85,7 +86,7 @@
     $r('rustdeskPassword').placeholder = '';
   }
   window.openEmbeddedRustDesk = (connection) => {
-    dispose(); resetForm();
+    dispose(); resetForm(); selectedConnection = connection;
     peerId = String(connection.address || '').replace(/\s+/g, '');
     $r('rustdeskName').textContent = connection.name || 'RustDesk';
     $r('rustdeskPeer').textContent = peerId;
@@ -146,6 +147,7 @@
     let config;
     try { config = window.RustDeskConfig.directRustDeskConfig({ server: serverAddress, publicKey }); }
     catch (error) { $r('rustdeskError').textContent = `Настройте сервер ID и публичный ключ в карточке подключения. ${error.message}`; return; }
+    audit = window.connectionAudit?.start(selectedConnection) || null;
     initialPassword = input.value; savedPasswordCandidate = initialPassword;
     inputRevision++; input.value = '';
     prompted = false;
@@ -201,6 +203,7 @@
       current.on('waitingForApproval', () => { if (session === current) status('Ожидание подтверждения', 'connecting'); });
       current.on('connected', () => {
         if (session !== current) return;
+        audit?.connected();
         initialPassword = ''; credential = null;
         const scope = credentialScope, password = savedPasswordCandidate; savedPasswordCandidate = '';
         if (scope && (password || !$r('rustdeskRemember').checked)) {
@@ -219,6 +222,7 @@
       });
       current.on('close', ({ reason }) => {
         if (session !== current) return;
+        if (reason) audit?.failed(); else audit?.ended(); audit = null;
         dispose(); resetForm();
         $r('rustdeskError').textContent = reason || 'Соединение завершено.';
         status('Отключено', 'error');
@@ -229,6 +233,7 @@
       await current.connect();
     } catch (error) {
       if (generation !== attempt) return;
+      audit?.failed(); audit = null;
       dispose(); resetForm();
       $r('rustdeskError').textContent = error.message || 'Ошибка подключения.';
       status('Ошибка подключения', 'error');

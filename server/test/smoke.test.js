@@ -171,11 +171,24 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.ok(!JSON.stringify(alerts).includes('wrong-password'));
   assert.ok(alerts.events.length <= 100);
   assert.equal((await get('/api/security/login-alerts')).status, 401);
-  const journalResponse = await get('/api/security/login-journal', token); assert.equal(journalResponse.status, 200); assert.equal(journalResponse.headers.get('cache-control'), 'no-store');
+  const journalResponse = await get('/api/security/login-journal?includeSuccess=1', token); assert.equal(journalResponse.status, 200); assert.equal(journalResponse.headers.get('cache-control'), 'no-store');
   const journal = await journalResponse.json(); assert.ok(journal.events.some(event => event.username === 'proxy-test' && event.ip === '127.0.0.1'));
+  assert.ok(journal.events.some(event => event.kind === 'success' && event.username === 'admin' && event.ip === '127.0.0.1'));
+  const legacyJournal = await (await get('/api/security/login-journal', token)).json();
+  assert.ok(legacyJournal.events.length > 0); assert.ok(legacyJournal.events.every(event => event.kind !== 'success'));
+  const beforeSuccessAlerts = await (await get('/api/security/login-alerts', token)).json();
+  assert.equal((await post('/api/login', { username: 'admin', password: 'safe-admin-passphrase-456' })).status, 200);
+  assert.deepEqual(await (await get('/api/security/login-alerts', token)).json(), beforeSuccessAlerts);
+  assert.equal((await post('/api/login', { username: 'invalid-form-test', password: '' })).status, 400);
+  const afterInvalid = await (await get('/api/security/login-journal?includeSuccess=1', token)).json();
+  assert.ok(afterInvalid.events.some(event => event.kind === 'failed' && event.username === 'invalid-form-test'));
   assert.ok(!JSON.stringify(journal).includes('a-private-test-password')); assert.equal(journal.writeFailed, false);
   assert.equal((await get('/api/security/login-journal')).status, 401);
   assert.equal((await get('/api/security/login-journal?before=bad', token)).status, 400);
+
+  assert.equal((await get('/api/connection-journal')).status, 401);
+  assert.equal((await post('/api/connection-journal/start', { connection_id: 999999 }, token)).status, 404);
+  assert.equal((await get('/api/connection-journal?outcome=arbitrary', token)).status, 400);
 
   // 2. Создание подключения (типизация/валидация)
   const badConn = await post('/api/connections', { type: 'vnc', name: 'x', address: 'y' }, token);
@@ -184,6 +197,15 @@ test('server smoke: health → login → CRUD → защита доступа', 
   const created = await post('/api/connections', { type: 'rdp', name: 'Тест', address: '192.0.2.10', tags: ' a , b ' }, token);
   assert.equal(created.status, 201);
   const { connection } = await created.json();
+  const connectionJournalStart = await post('/api/connection-journal/start', { connection_id: connection.id }, token);
+  assert.equal(connectionJournalStart.status, 201); const connectionJournalId = (await connectionJournalStart.json()).id;
+  assert.equal((await post('/api/connection-journal/' + connectionJournalId + '/event', { event: 'connected' }, token)).status, 200);
+  assert.equal((await post('/api/connection-journal/' + connectionJournalId + '/event', { event: 'ended' }, token)).status, 200);
+  assert.equal((await post('/api/connection-journal/' + connectionJournalId + '/event', { event: 'ended' }, token)).status, 404);
+  const connectionJournalResponse = await get('/api/connection-journal?type=rdp&outcome=connected&username=ADMIN', token);
+  assert.equal(connectionJournalResponse.status, 200); assert.equal(connectionJournalResponse.headers.get('cache-control'), 'no-store');
+  const connectionJournalEvents = (await connectionJournalResponse.json()).events;
+  assert.ok(connectionJournalEvents.some(event => event.id === connectionJournalId && event.connection_id === connection.id && event.ended_at !== null));
   const ticketResponse = await post('/api/rdp/ticket', { connection_id: connection.id }, token);
   assert.equal(ticketResponse.status, 200);
   assert.equal(ticketResponse.headers.get('cache-control'), 'no-store');
@@ -348,6 +370,8 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.equal((await get('/api/connections', employeeToken)).status, 200);
   assert.equal((await get('/api/security/login-alerts', employeeToken)).status, 403);
   assert.equal((await get('/api/security/login-journal', employeeToken)).status, 403);
+  assert.equal((await get('/api/connection-journal', employeeToken)).status, 403);
+  assert.equal((await post('/api/connection-journal/' + connectionJournalId + '/event', { event: 'ended' }, employeeToken)).status, 404);
   const employeeSecret = await get('/api/connections/' + rdConnection.id + '/secret', employeeToken);
   assert.equal((await employeeSecret.json()).password, ' SSH $пароль ');
   const disable = await fetch(base + '/api/users/' + (await emp.json()).user.id, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ disabled: true }) });

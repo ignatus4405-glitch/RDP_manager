@@ -16,11 +16,16 @@ let journalWriteFailed = false;
 try { loginJournal.cleanup(); } catch { console.error('[auth] Не удалось очистить журнал попыток входа.'); }
 const journalCleanupTimer = setInterval(() => { try { loginJournal.cleanup(); } catch { console.error('[auth] Не удалось очистить журнал попыток входа.'); } }, 60 * 60 * 1000);
 journalCleanupTimer.unref();
-function recordLoginFailure(kind, username, ip) {
-  loginAlerts.record(kind, { username, ip });
+function recordLoginAttempt(kind, username, ip) {
+  if (kind !== 'success') loginAlerts.record(kind, { username, ip });
   try { loginJournal.record(kind, { username, ip }); }
   catch { journalWriteFailed = true; console.error('[auth] Не удалось записать журнал попыток входа.'); }
 }
+const { createConnectionJournal } = require('./connection-journal');
+const connectionJournal = createConnectionJournal(db);
+try { connectionJournal.cleanup(); } catch { console.error('[audit] Не удалось очистить журнал подключений.'); }
+const connectionJournalTimer = setInterval(() => { try { connectionJournal.cleanup(); } catch { console.error('[audit] Не удалось очистить журнал подключений.'); } }, 60 * 60 * 1000);
+connectionJournalTimer.unref();
 const { rdpTickets } = require('./rdp-tickets');
 const { createLoginLimiter } = require('./login-limiter');
 const loginLimiter = createLoginLimiter();
@@ -66,23 +71,26 @@ function currentCaller(req, res, admin = false) {
 router.post('/login', asyncRoute(async (req, res) => {
   const username = clean(req.body?.username, 100);
   const password = String(req.body?.password ?? '');
-  if (!username || !password || password.length > 1024) return res.status(400).json({ error: 'Укажите логин и пароль (не более 1024 символов)' });
-
   const finish = loginLimiter.reserve(req.socket.remoteAddress || 'unknown', username);
-  if (!finish) { recordLoginFailure('blocked', username, req.socket.remoteAddress); console.warn('[auth] Попытка входа отклонена ограничителем.'); res.set('Retry-After', '60'); return res.status(429).json({ error: 'Слишком много попыток входа. Повторите позже.' }); }
+  if (!finish) { recordLoginAttempt('blocked', username, req.socket.remoteAddress); console.warn('[auth] Попытка входа отклонена ограничителем.'); res.set('Retry-After', '60'); return res.status(429).json({ error: 'Слишком много попыток входа. Повторите позже.' }); }
   let success = null;
   try {
+    if (!username || !password || password.length > 1024) {
+      recordLoginAttempt('failed', username, req.socket.remoteAddress);
+      return res.status(400).json({ error: 'Укажите логин и пароль (не более 1024 символов)' });
+    }
     const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
     const valid = await passwords.verify(password, user?.password_hash || DUMMY);
     const current = user && db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
     if (!valid || !current || current.disabled || current.password_hash !== user.password_hash || current.token_version !== user.token_version) {
       success = false;
-      recordLoginFailure('failed', username, req.socket.remoteAddress);
+      recordLoginAttempt('failed', username, req.socket.remoteAddress);
       console.warn('[auth] Неудачная попытка входа.');
       return res.status(401).json({ error: 'Неверный логин или пароль' });
     }
     const token = signToken({ sub: current.id, username: current.username, role: current.role, ver: current.token_version });
     success = true;
+    recordLoginAttempt('success', username, req.socket.remoteAddress);
     return res.json({ token, user: publicUser(current) });
   } finally { finish(success); }
 }));
@@ -98,7 +106,42 @@ router.get('/security/login-journal', requireAuth, requireAdmin, (_req, res) => 
   res.set('Cache-Control', 'no-store');
   const before = _req.query.before;
   if (before !== undefined && (typeof before !== 'string' || !/^[1-9]\d{0,15}$/.test(before) || !Number.isSafeInteger(Number(before)))) return res.status(400).json({ error: 'Некорректный указатель журнала.' });
-  res.json({ ...loginJournal.list(before === undefined ? undefined : Number(before)), writeFailed: journalWriteFailed });
+  if (_req.query.includeSuccess !== undefined && _req.query.includeSuccess !== '1') return res.status(400).json({ error: 'Некорректный параметр журнала.' });
+  res.json({ ...loginJournal.list(before === undefined ? undefined : Number(before), _req.query.includeSuccess === '1'), supportsSuccess: true, writeFailed: journalWriteFailed });
+});
+
+// The client reports these events; do not treat this as tamper-proof audit.
+router.post('/connection-journal/start', requireAuth, (req, res) => {
+  const id = req.body?.connection_id;
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Некорректное подключение.' });
+  const connection = db.prepare('SELECT id, name, type FROM connections WHERE id = ?').get(id);
+  if (!connection) return res.status(404).json({ error: 'Подключение не найдено.' });
+  const journalId = connectionJournal.start(req.user, connection);
+  res.set('Cache-Control', 'no-store'); return res.status(201).json({ id: journalId });
+});
+router.post('/connection-journal/:id/event', requireAuth, (req, res) => {
+  const id = Number(req.params.id), event = req.body?.event;
+  if (!Number.isSafeInteger(id) || id < 1 || !['connected', 'failed', 'ended', 'unknown'].includes(event)) return res.status(400).json({ error: 'Некорректное событие.' });
+  if (!connectionJournal.event(req.user, id, event)) return res.status(404).json({ error: 'Событие недоступно или сеанс уже завершён.' });
+  res.set('Cache-Control', 'no-store'); return res.json({ ok: true });
+});
+router.get('/connection-journal', requireAuth, requireAdmin, (req, res) => {
+  const q = req.query;
+  const filters = {};
+  for (const key of ['before', 'from', 'to']) {
+    if (q[key] === undefined) continue;
+    if (typeof q[key] !== 'string' || !/^\d{1,16}$/.test(q[key]) || !Number.isSafeInteger(Number(q[key])) || (key === 'before' && Number(q[key]) < 1)) return res.status(400).json({ error: 'Некорректный фильтр журнала.' });
+    filters[key] = Number(q[key]);
+  }
+  for (const key of ['username', 'connection', 'type', 'outcome']) {
+    if (q[key] === undefined) continue;
+    if (typeof q[key] !== 'string' || q[key].length > 100) return res.status(400).json({ error: 'Некорректный фильтр журнала.' });
+    filters[key] = q[key].trim();
+  }
+  if (filters.type && !VALID_TYPES.includes(filters.type)) return res.status(400).json({ error: 'Некорректный тип.' });
+  if (filters.outcome && !['pending','connected','failed','unknown'].includes(filters.outcome)) return res.status(400).json({ error: 'Некорректный результат.' });
+  if (filters.from !== undefined && filters.to !== undefined && filters.from >= filters.to) return res.status(400).json({ error: 'Некорректный период.' });
+  res.set('Cache-Control', 'no-store'); return res.json(connectionJournal.list(filters));
 });
 
 // Logout revokes all tokens and local RDP sessions for this user. It is

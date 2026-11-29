@@ -1,11 +1,13 @@
 'use strict';
 (function () {
   const $ = (id) => document.getElementById(id);
+  let audit = null;
   let conn = null, id = null, generation = 0, terminal = null, fit = null, directory = '.', localDirectory = null, localParent = null, pending = false, earlyEvents = [], passwordTouched = false;
   let localSelection = null, remoteSelection = null, transferring = false, localRequest = 0, remoteRequest = 0;
   let folderTarget = null, activeSide = 'remote', editState = null, editGeneration = 0, propertiesState = null, propertiesGeneration = 0, operationState = null;
   function status(text, error = false) { $('sshStatus').textContent = text; $('sshStatus').dataset.kind = error ? 'error' : 'idle'; }
   function close() {
+    audit?.ended(); audit = null;
     generation++; hideContextMenu(); forceCloseEditor(); forceCloseProperties(); if ($('sftpOperationDialog').open) $('sftpOperationDialog').close(); operationState = null; if ($('sftpNewFolderDialog').open) $('sftpNewFolderDialog').close(); folderTarget = null;
     const old = id; id = null; conn = null; pending = false; earlyEvents = []; localRequest++; remoteRequest++; transferring = false; localDirectory = null; localParent = null; directory = '.'; localSelection = remoteSelection = null; updateActions();
     if (old) void window.rdpManager?.ssh?.close(old).catch(() => {});
@@ -413,6 +415,7 @@
     if (pending && !id) { earlyEvents.push(event); return; }
     if (!id || event.id !== id) return;
     if (event.type === 'ready') {
+      audit?.connected();
       $('sshForm').classList.add('hidden'); $('sshPassword').value = ''; status('Подключено');
       if (conn.type === 'ssh') {
         if (!window.SshTerminal) { status('Терминал не собран.', true); return; }
@@ -434,6 +437,7 @@
     } else if (event.type === 'data') terminal?.write(new Uint8Array(event.bytes));
     else if (event.type === 'progress') { const text = `Передача: ${formatSize(event.done)} / ${formatSize(event.total)}`; message(text); $('sftpProgress').value = event.total > 0 ? Math.min(100, event.done / event.total * 100) : 0; }
     else if (event.type === 'error' || event.type === 'close') {
+      if (event.type === 'error') audit?.failed(); else audit?.ended(); audit = null;
       hideContextMenu(); if ($('sftpOperationDialog').open) $('sftpOperationDialog').close(); operationState = null; if (propertiesState) { propertiesState.token = null; propertiesState.saving = false; $('sftpPropertiesSave').disabled = true; $('sftpPropertiesError').textContent = 'Соединение закрыто.'; } if (editState) { editState.token = null; editState.saving = false; $('sftpEditorText').disabled = !editState.loaded; $('sftpEditorSave').disabled = true; $('sftpEditorError').textContent = 'Соединение закрыто. Скопируйте несохранённый текст перед закрытием.'; } if ($('sftpNewFolderDialog').open) $('sftpNewFolderDialog').close(); folderTarget = null; id = null; transferring = false; updateActions(); if (terminal) terminal.dispose(); terminal = null; fit = null;
       $('sshTerminalPanel').classList.add('hidden'); $('sftpPanel').classList.add('hidden'); $('sshForm').classList.remove('hidden'); $('sshConnect').disabled = false;
       const message = event.type === 'error' ? event.message : 'Соединение закрыто'; $('sshError').textContent = message; status(message, event.type === 'error');
@@ -444,6 +448,7 @@
   $('sshForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!conn || !window.rdpManager?.ssh) { $('sshError').textContent = 'SSH/SFTP доступен только в десктоп-клиенте.'; return; }
+    audit?.ended(); audit = window.connectionAudit?.start(conn) || null;
     const revision = ++generation; $('sshError').textContent = ''; $('sshConnect').disabled = true; status('Подключение…');
     const selected = conn; const options = { host: conn.address, port: conn.port || 22, username: $('sshUsername').value.trim(), password: $('sshPassword').value, mode: conn.type };
     pending = true; earlyEvents = [];
@@ -451,6 +456,6 @@
       const result = await window.rdpManager.ssh.open(options);
       if (generation !== revision || conn !== selected) { await window.rdpManager.ssh.close(result.id); return; }
       id = result.id; pending = false; const events = earlyEvents; earlyEvents = []; for (const item of events) onEvent(item);
-    } catch (error) { pending = false; if (generation === revision) { $('sshError').textContent = error.message; status('Ошибка подключения', true); $('sshConnect').disabled = false; } }
+    } catch (error) { pending = false; if (generation === revision) { audit?.failed(); audit = null; $('sshError').textContent = error.message; status('Ошибка подключения', true); $('sshConnect').disabled = false; } }
   });
 })();
