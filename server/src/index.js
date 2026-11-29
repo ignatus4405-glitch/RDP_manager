@@ -20,10 +20,11 @@ const { HTTP_TIMEOUT_OPTIONS } = require('./http-timeouts');
 const { handleJsonError } = require('./json-error-handler');
 const { handleServerError } = require('./server-error-handler');
 const { createApiRateLimiter } = require('./api-rate-limiter');
+const { apiErrorFormat } = require('./api-error-format');
 try { installConsoleFileLogger(); }
-catch (error) { console.warn('Не удалось открыть файл журнала сервера:', error.message); }
+catch { console.warn('Не удалось открыть файл журнала сервера.'); }
 const express = require('express');
-const { seededAdmin, DATA_DIR } = require('./db');
+const { seedDefaultAdmin, DATA_DIR } = require('./db');
 const { WEB_DIR, CLIENT_RENDERER, CLIENT_ASSETS } = require('./paths');
 const { attachRdpGateway } = require('./rdp-gateway');
 const api = require('./api');
@@ -43,6 +44,8 @@ app.use((req, res, next) => {
   if (req.socket.encrypted) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   next();
 });
+// Normalise error responses before the limiter and JSON parser.
+app.use('/api', apiErrorFormat);
 // Reject excessive API traffic before parsing request bodies.
 app.use('/api', createApiRateLimiter().middleware);
 app.use(express.json({ limit: '2mb' }));
@@ -85,22 +88,31 @@ const server = tlsEnabled
 // RDP-шлюз (RDCleanPath поверх WebSocket) для встроенных RDP-сессий в клиенте
 attachRdpGateway(server, { path: '/ws/rdp' });
 
-server.listen(PORT, HOST, () => {
-  console.log('==============================================');
-  console.log(`  RDP Manager Server  v${VERSION}`);
-  const scheme = tlsEnabled ? 'https' : 'http';
-  const wsScheme = tlsEnabled ? 'wss' : 'ws';
-  console.log(`  API:          ${scheme}://${HOST}:${PORT}/api`);
-  console.log(`  RDP-шлюз:     ${wsScheme}://${HOST}:${PORT}/ws/rdp  (встроенный RDP в клиенте)`);
-  console.log(`  Веб-панель:   ${scheme}://${HOST}:${PORT}/`);
-  if (webMode) console.log(`  Веб-режим:    ${scheme}://${HOST}:${PORT}/app/  (клиент в браузере)`);
-  console.log(`  База данных:  ${DATA_DIR}`);
-  if (seededAdmin) {
-    console.log('----------------------------------------------');
-    console.log('  Создана учётная запись администратора:');
-    console.log(`    логин:  ${seededAdmin.username}`);
-    console.log('    начальный пароль задан политикой установки; смените его при первом входе.');
-    if (seededAdmin.usesDefaultPassword) console.warn('  ВНИМАНИЕ: используется известный стандартный пароль администратора. Ограничьте сетевой доступ и немедленно смените пароль.');
-  }
-  console.log('==============================================');
+async function start() {
+  // Never accept requests until initial account provisioning has completed.
+  const seededAdmin = await seedDefaultAdmin();
+  server.listen(PORT, HOST, () => {
+    console.log('==============================================');
+    console.log(`  RDP Manager Server  v${VERSION}`);
+    const scheme = tlsEnabled ? 'https' : 'http';
+    const wsScheme = tlsEnabled ? 'wss' : 'ws';
+    console.log(`  API:          ${scheme}://${HOST}:${PORT}/api`);
+    console.log(`  RDP-шлюз:     ${wsScheme}://${HOST}:${PORT}/ws/rdp  (встроенный RDP в клиенте)`);
+    console.log(`  Веб-панель:   ${scheme}://${HOST}:${PORT}/`);
+    if (webMode) console.log(`  Веб-режим:    ${scheme}://${HOST}:${PORT}/app/  (клиент в браузере)`);
+    console.log(`  База данных:  ${DATA_DIR}`);
+    if (seededAdmin) {
+      console.log('----------------------------------------------');
+      console.log('  Создана учётная запись администратора:');
+      console.log(`    логин:  ${seededAdmin.username}`);
+      console.log('    начальный пароль задан политикой установки; смените его при первом входе.');
+      if (seededAdmin.usesDefaultPassword) console.warn('  ВНИМАНИЕ: используется известный стандартный пароль администратора. Ограничьте сетевой доступ и немедленно смените пароль.');
+    }
+    console.log('==============================================');
+  });
+}
+start().catch(() => {
+  // Do not log the error object: environment-dependent data may be sensitive.
+  console.error('Не удалось инициализировать сервер. Проверьте состояние базы и настройки.');
+  process.exitCode = 1;
 });

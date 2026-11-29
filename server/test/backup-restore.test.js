@@ -10,8 +10,10 @@ const dbModule = path.resolve(__dirname, '../src/db.js');
 const secretsModule = path.resolve(__dirname, '../src/connection-secrets.js');
 const script = `
 const assert = require('node:assert/strict');
-const { db, DATA_DIR, getTokenSecret, verifyPassword } = require(${JSON.stringify(dbModule)});
+const { db, DATA_DIR, getTokenSecret, seedDefaultAdmin } = require(${JSON.stringify(dbModule)});
 const vault = require(${JSON.stringify(secretsModule)}).createConnectionSecrets({ db, dataDir: DATA_DIR });
+const { passwords } = require(${JSON.stringify(path.resolve(__dirname, '../src/password-hasher.js'))});
+(async () => { await seedDefaultAdmin();
 if (process.argv[1] === 'create') {
   db.prepare("INSERT INTO connections (type,name,address) VALUES ('rdp','backup test','example.test')").run();
   vault.save(1, 'test secret');
@@ -22,10 +24,10 @@ if (process.argv[1] === 'create') {
   assert.equal(db.prepare('SELECT name FROM connections WHERE id=1').get().name, 'backup test');
   assert.equal(db.prepare('SELECT content FROM documents WHERE title=?').get('backup document').content, 'test content');
   assert.equal(vault.read(1), 'test secret');
-  assert.ok(verifyPassword('backup-admin-password', db.prepare("SELECT password_hash FROM users WHERE username='admin'").get().password_hash));
+  assert.ok(await passwords.verify('backup-admin-password', db.prepare("SELECT password_hash FROM users WHERE username='admin'").get().password_hash));
   process.stdout.write(getTokenSecret());
 }
-db.close();
+db.close(); })().catch(err => { console.error(err); process.exitCode=1; });
 `;
 
 test('offline backup restores database, login hash and both independent keys', (t) => {

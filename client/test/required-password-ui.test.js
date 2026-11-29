@@ -26,10 +26,10 @@ test('desktop first login forces password change and permits leaving', async () 
   await vm.runInContext('enterApp()', ctx);
   assert.equal(elements.requiredPasswordView.classList.contains('hidden'), false);
   assert.equal(elements.appView.classList.contains('hidden'), true); assert.equal(loadCalls, 0);
-  elements.requiredCurrentPassword.value = 'admin123'; elements.requiredNewPassword.value = 'newpassword'; elements.requiredConfirmPassword.value = 'mismatch';
+  elements.requiredCurrentPassword.value = 'admin123'; elements.requiredNewPassword.value = 'new-password-phrase'; elements.requiredConfirmPassword.value = 'mismatch';
   await elements.requiredPasswordForm.events.submit({ preventDefault() {} });
   assert.equal(apiCalls, 0); assert.equal(elements.requiredPasswordError.textContent, 'Пароли не совпадают');
-  elements.requiredConfirmPassword.value = 'newpassword'; await elements.requiredPasswordForm.events.submit({ preventDefault() {} });
+  elements.requiredConfirmPassword.value = 'new-password-phrase'; await elements.requiredPasswordForm.events.submit({ preventDefault() {} });
   assert.equal(apiCalls, 1); assert.equal(state.token, 'new'); assert.equal(storage.get('rdp_token'), 'new');
   assert.equal(state.user.must_change_password, false); assert.equal(elements.requiredPasswordView.classList.contains('hidden'), true);
   assert.equal(loadCalls, 1); assert.equal(elements.requiredCurrentPassword.value, '');

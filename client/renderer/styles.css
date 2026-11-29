@@ -404,3 +404,5 @@ button { font-family: inherit; cursor: pointer; }
 /* Общий пароль карточки: доступ не ограничен отдельными сотрудниками. */
 .chip.shared-secret { background: #422006; border: 1px solid #fbbf24; color: #fef3c7; }
 .shared-secret-warning { margin-top: 8px; padding: 10px 12px; border: 1px solid #fbbf24; border-radius: 8px; background: #422006; color: #fef3c7; font-size: 13px; line-height: 1.45; }
+
+.login-security-alert { white-space: pre-line; max-height: 250px; overflow-y: auto; }

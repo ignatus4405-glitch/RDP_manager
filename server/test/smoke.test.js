@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
+const { WebSocket } = require('ws');
 const { createConnectionSecrets } = require('../src/connection-secrets');
 
 function freePort() {
@@ -51,7 +52,7 @@ test('server smoke: health → login → CRUD → защита доступа', 
     process.execPath,
     ['--disable-warning=ExperimentalWarning', path.join(__dirname, '..', 'src', 'index.js')],
     {
-      env: { ...process.env, RDP_MANAGER_PORT: String(port), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dataDir },
+      env: { ...process.env, RDP_MANAGER_PORT: String(port), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dataDir, RDP_MANAGER_LOG_DIR: path.join(dataDir, 'logs') },
       stdio: ['ignore', 'pipe', 'pipe'],
     }
   );
@@ -115,11 +116,19 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.ok(failures.every((r) => r.status === 401));
 
   for (let i = 0; i < 5; i++) assert.equal((await post('/api/login', { username: 'unknown-rate-test', password: 'wrong' })).status, 401);
-  assert.equal((await post('/api/login', { username: 'unknown-rate-test', password: 'wrong' })).status, 429);
+  const limited = await post('/api/login', { username: 'unknown-rate-test', password: 'wrong' });
+  assert.equal(limited.status, 429); assert.equal((await limited.json()).code, 'RATE_LIMITED');
+
+  const forgedForward = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.77' }, body: JSON.stringify({ username: 'proxy-test', password: 'a-private-test-password' }) });
+  assert.equal(forgedForward.status, 401);
 
   // 1. Логин администратора по умолчанию
   const badLogin = await post('/api/login', { username: 'admin', password: 'wrong-password' });
   assert.equal(badLogin.status, 401);
+  const unknownLogin = await post('/api/login', { username: 'missing-comparison-user', password: 'wrong-password' });
+  assert.equal(unknownLogin.status, badLogin.status);
+  const unknownLoginBody = await unknownLogin.json(), badLoginBody = await badLogin.json();
+  assert.deepEqual(unknownLoginBody, badLoginBody); assert.equal(badLoginBody.code, 'UNAUTHORIZED');
 
   const login = await post('/api/login', { username: 'admin', password: 'admin123' });
   assert.equal(login.status, 200);
@@ -138,11 +147,35 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.equal(lockedSecret.status, 403);
   assert.equal((await post('/api/change-password', { current_password: 'admin123', new_password: 'admin123' }, token)).status, 400);
   assert.equal((await get('/api/users', token)).status, 403);
+  const logoutResult = await post('/api/auth/logout', {}, token);
+  assert.equal(logoutResult.status, 200); assert.equal((await get('/api/me', token)).status, 401);
+  token = (await (await post('/api/login', { username: 'admin', password: 'admin123' })).json()).token;
   const initialToken = token;
-  const passwordChanged = await post('/api/change-password', { current_password: 'admin123', new_password: 'admin456' }, token);
+  for (const invalid of ['short', 'Password1234', 'admin']) {
+    const rejected = await post('/api/change-password', { current_password: 'admin123', new_password: invalid }, token);
+    assert.equal(rejected.status, 400);
+  }
+  const passwordChanged = await post('/api/change-password', { current_password: 'admin123', new_password: 'safe-admin-passphrase-456' }, token);
   assert.equal(passwordChanged.status, 200);
   token = (await passwordChanged.json()).token;
   assert.equal((await get('/api/me', initialToken)).status, 401);
+  const alertsResponse = await get('/api/security/login-alerts', token);
+  assert.equal(alertsResponse.status, 200); assert.equal(alertsResponse.headers.get('cache-control'), 'no-store');
+  const alerts = await alertsResponse.json(); assert.ok(alerts.failed >= 27); assert.ok(alerts.blocked >= 1);
+  assert.deepEqual(Object.keys(alerts).sort(), ['blocked', 'events', 'failed', 'windowMinutes']);
+  assert.ok(alerts.events.some(event => event.username === 'proxy-test' && event.ip === '127.0.0.1'));
+  assert.ok(!JSON.stringify(alerts).includes('198.51.100.77'));
+  assert.ok(!JSON.stringify(alerts).includes('a-private-test-password'));
+  assert.ok(alerts.events.some(event => event.username === 'admin' && event.ip === '127.0.0.1' && event.kind === 'failed'));
+  assert.ok(alerts.events.some(event => event.username === 'unknown-rate-test' && event.kind === 'blocked'));
+  assert.ok(!JSON.stringify(alerts).includes('wrong-password'));
+  assert.ok(alerts.events.length <= 100);
+  assert.equal((await get('/api/security/login-alerts')).status, 401);
+  const journalResponse = await get('/api/security/login-journal', token); assert.equal(journalResponse.status, 200); assert.equal(journalResponse.headers.get('cache-control'), 'no-store');
+  const journal = await journalResponse.json(); assert.ok(journal.events.some(event => event.username === 'proxy-test' && event.ip === '127.0.0.1'));
+  assert.ok(!JSON.stringify(journal).includes('a-private-test-password')); assert.equal(journal.writeFailed, false);
+  assert.equal((await get('/api/security/login-journal')).status, 401);
+  assert.equal((await get('/api/security/login-journal?before=bad', token)).status, 400);
 
   // 2. Создание подключения (типизация/валидация)
   const badConn = await post('/api/connections', { type: 'vnc', name: 'x', address: 'y' }, token);
@@ -154,7 +187,27 @@ test('server smoke: health → login → CRUD → защита доступа', 
   const ticketResponse = await post('/api/rdp/ticket', { connection_id: connection.id }, token);
   assert.equal(ticketResponse.status, 200);
   assert.equal(ticketResponse.headers.get('cache-control'), 'no-store');
-  assert.match((await ticketResponse.json()).ticket, /^[A-Za-z0-9_-]{43}$/);
+  const rdpTicket = (await ticketResponse.json()).ticket;
+  assert.match(rdpTicket, /^[A-Za-z0-9_-]{43}$/);
+  await get('/api/health?ticket=' + encodeURIComponent(rdpTicket));
+  // Password change must revoke the old token and close an existing gateway socket.
+  const rdpSocket = new WebSocket(`ws://127.0.0.1:${port}/ws/rdp?ticket=${rdpTicket}`);
+  await new Promise((resolve, reject) => { rdpSocket.once('open', resolve); rdpSocket.once('error', reject); });
+  const socketClosed = new Promise(resolve => rdpSocket.once('close', resolve));
+  const priorToken = token;
+  const secondChange = await post('/api/change-password', { current_password: 'safe-admin-passphrase-456', new_password: 'safe-admin-second-phrase' }, token);
+  assert.equal(secondChange.status, 200); token = (await secondChange.json()).token;
+  await socketClosed; assert.equal(rdpSocket.readyState, WebSocket.CLOSED);
+  assert.equal((await get('/api/me', priorToken)).status, 401);
+  const logoutTicket = (await (await post('/api/rdp/ticket', { connection_id: connection.id }, token)).json()).ticket;
+  const logoutSocket = new WebSocket(`ws://127.0.0.1:${port}/ws/rdp?ticket=${logoutTicket}`);
+  await new Promise((resolve, reject) => { logoutSocket.once('open', resolve); logoutSocket.once('error', reject); });
+  const logoutClosed = new Promise(resolve => logoutSocket.once('close', resolve));
+  const logoutToken = token;
+  assert.equal((await post('/api/auth/logout', {}, token)).status, 200);
+  await logoutClosed; assert.equal((await get('/api/me', logoutToken)).status, 401);
+  token = (await (await post('/api/login', { username: 'admin', password: 'safe-admin-second-phrase' })).json()).token;
+  assert.ok(token);
   assert.equal((await post('/api/rdp/ticket', { connection_id: 999999 }, token)).status, 404);
   assert.equal((await post('/api/rdp/ticket', { connection_id: connection.id })).status, 401);
   assert.equal(connection.port, 3389);
@@ -237,9 +290,13 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.equal((await (await get('/api/documents/' + docId, token)).json()).document.content, legacyContent.slice(0, -1));
 
   // 5. Создание сотрудника и проверка прав
-  const emp = await post('/api/users', { username: 'sotrudnik', password: 'secret1', role: 'employee', full_name: 'Тест' }, token);
+  for (const invalid of ['short', 'Password1234', 'verylongusername']) {
+    const rejected = await post('/api/users', { username: 'verylongusername', password: invalid, role: 'employee' }, token);
+    assert.equal(rejected.status, 400);
+  }
+  const emp = await post('/api/users', { username: 'sotrudnik', password: 'safe-test-passphrase-1', role: 'employee', full_name: 'Тест' }, token);
   assert.equal(emp.status, 201);
-  const empLogin = await post('/api/login', { username: 'sotrudnik', password: 'secret1' });
+  const empLogin = await post('/api/login', { username: 'sotrudnik', password: 'safe-test-passphrase-1' });
   const empToken = (await empLogin.json()).token;
 
   const empCreate = await post('/api/connections', { type: 'rdp', name: 'hack', address: '192.0.2.99' }, empToken);
@@ -253,45 +310,54 @@ test('server smoke: health → login → CRUD → защита доступа', 
   const empRead = await get('/api/connections', empToken);
   assert.equal(empRead.status, 403, 'до смены пароля подключения недоступны');
 
-  const another = await post('/api/users', { username: 'otheradmin', password: 'secret3', role: 'admin' }, token);
+  const another = await post('/api/users', { username: 'otheradmin', password: 'safe-test-passphrase-3', role: 'admin' }, token);
   const otherId = (await another.json()).user.id;
-  const initialOtherToken = (await (await post('/api/login', { username: 'otheradmin', password: 'secret3' })).json()).token;
+  const initialOtherToken = (await (await post('/api/login', { username: 'otheradmin', password: 'safe-test-passphrase-3' })).json()).token;
   assert.equal((await get('/api/users', initialOtherToken)).status, 403);
-  const otherChange = await post('/api/change-password', { current_password: 'secret3', new_password: 'secret5' }, initialOtherToken);
+  const otherChange = await post('/api/change-password', { current_password: 'safe-test-passphrase-3', new_password: 'safe-test-passphrase-5' }, initialOtherToken);
   assert.equal(otherChange.status, 200);
   const otherToken = (await otherChange.json()).token;
   assert.equal((await get('/api/users', otherToken)).status, 200);
   const demote = await fetch(base + '/api/users/' + otherId, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ role: 'employee' }) });
   assert.equal(demote.status, 200);
   assert.equal((await get('/api/users', otherToken)).status, 401);
-  const demotedToken = (await (await post('/api/login', { username: 'otheradmin', password: 'secret5' })).json()).token;
+  const demotedToken = (await (await post('/api/login', { username: 'otheradmin', password: 'safe-test-passphrase-5' })).json()).token;
   assert.equal((await get('/api/users', demotedToken)).status, 403);
-  assert.equal((await post('/api/users/' + otherId + '/reset-password', { password: 'secret4' }, token)).status, 200);
+  for (const invalid of ['short', 'Password1234', 'otheradmin']) {
+    assert.equal((await post('/api/users/' + otherId + '/reset-password', { password: invalid }, token)).status, 400);
+  }
+  assert.equal((await post('/api/users/' + otherId + '/reset-password', { password: 'safe-test-passphrase-4' }, token)).status, 200);
   assert.equal((await get('/api/me', demotedToken)).status, 401);
-  const resetToken = (await (await post('/api/login', { username: 'otheradmin', password: 'secret4' })).json()).token;
+  const resetToken = (await (await post('/api/login', { username: 'otheradmin', password: 'safe-test-passphrase-4' })).json()).token;
   assert.equal((await get('/api/me', resetToken)).status, 200);
   assert.equal((await get('/api/connections', resetToken)).status, 403);
   assert.equal((await post('/api/rdp/ticket', { connection_id: connection.id }, resetToken)).status, 403);
 
   // 6. Неверный текущий пароль не должен выглядеть как истёкшая сессия.
-  const badChange = await post('/api/change-password', { current_password: 'wrong', new_password: 'secret2' }, empToken);
+  const badChange = await post('/api/change-password', { current_password: 'wrong', new_password: 'safe-test-passphrase-2' }, empToken);
   assert.equal(badChange.status, 400);
   assert.equal((await badChange.json()).error, 'Текущий пароль указан неверно');
   assert.equal((await get('/api/me', empToken)).status, 200);
 
   // Смена пароля и вход по новому паролю.
-  const change = await post('/api/change-password', { current_password: 'secret1', new_password: 'secret2' }, empToken);
+  const change = await post('/api/change-password', { current_password: 'safe-test-passphrase-1', new_password: 'safe-test-passphrase-2' }, empToken);
   assert.equal(change.status, 200);
-  const relogin = await post('/api/login', { username: 'sotrudnik', password: 'secret2' });
+  const relogin = await post('/api/login', { username: 'sotrudnik', password: 'safe-test-passphrase-2' });
   assert.equal(relogin.status, 200);
   const employeeToken = (await relogin.json()).token;
   assert.equal((await get('/api/connections', employeeToken)).status, 200);
+  assert.equal((await get('/api/security/login-alerts', employeeToken)).status, 403);
+  assert.equal((await get('/api/security/login-journal', employeeToken)).status, 403);
   const employeeSecret = await get('/api/connections/' + rdConnection.id + '/secret', employeeToken);
   assert.equal((await employeeSecret.json()).password, ' SSH $пароль ');
   const disable = await fetch(base + '/api/users/' + (await emp.json()).user.id, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ disabled: true }) });
   assert.equal(disable.status, 200);
   assert.equal((await get('/api/connections/' + rdConnection.id + '/secret', employeeToken)).status, 401);
   assert.equal((await get('/api/connections', employeeToken)).status, 401);
+  const disabledLogin = await post('/api/login', { username: 'sotrudnik', password: 'safe-test-passphrase-2' });
+  const unknownDisabledComparison = await post('/api/login', { username: 'missing-disabled-comparison', password: 'safe-test-passphrase-2' });
+  assert.equal(disabledLogin.status, 401); assert.equal(unknownDisabledComparison.status, 401);
+  assert.deepEqual(await disabledLogin.json(), await unknownDisabledComparison.json());
   const deletedSecret = await fetch(secretUrl, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
   assert.equal(deletedSecret.status, 200);
   assert.equal((await (await get('/api/connections/' + rdConnection.id + '/secret', token)).json()).password, null);
@@ -311,5 +377,15 @@ test('server smoke: health → login → CRUD → защита доступа', 
 
   // 7. Отрицательный путь: обращение без токена
   const anon = await get('/api/connections');
-  assert.equal(anon.status, 401);
+  assert.equal(anon.status, 401); assert.equal((await anon.json()).code, 'UNAUTHORIZED');
+  const missing = await get('/api/nonexistent-PRIVATE-MARKER');
+  assert.equal(missing.status, 404); const missingBody = await missing.json();
+  assert.equal(missingBody.code, 'NOT_FOUND'); assert.ok(!JSON.stringify(missingBody).includes('PRIVATE-MARKER'));
+  await get('/api/private-path-marker?password=query-secret-marker&ticket=ticket-secret-marker');
+  await get('/api/health?token=jwt-query-marker&secret=other-query-marker');
+  const fileLog = fs.readFileSync(path.join(dataDir, 'logs', 'server.log'), 'utf8');
+  for (const marker of [secretMarker, 'private-path-marker', 'query-secret-marker', 'ticket-secret-marker', 'jwt-query-marker', 'other-query-marker', ' SSH $пароль ', 'old-service', token, employeeToken, rdpTicket]) {
+    assert.ok(!fileLog.includes(marker), `sensitive marker found in file log`);
+  }
+  assert.match(fileLog, /\/api\/\[other\]/);
 });

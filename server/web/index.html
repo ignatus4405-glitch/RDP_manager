@@ -48,6 +48,9 @@
   .transport-status[data-kind="http"] { border-color: #fbbf24; background: #422006; color: #fef3c7; }
   .transport-status[data-kind="https"] { border-color: #4ade80; background: #052e16; color: #dcfce7; }
   @media (max-width: 1100px) { .transport-status { margin-left: 16px; margin-right: 16px; } }
+  .login-security-alert { white-space: pre-line; max-height: 250px; overflow-y: auto; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 20px; max-width: 420px; width: 90%; }
+  dialog::backdrop { background: #000a; }
   #appView { display: none; }
   .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
   .toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--accent); padding: 10px 20px; border-radius: 10px; font-size: 13.5px; display: none; z-index: 50; max-width: 90vw; }
@@ -81,8 +84,8 @@
   <p class="muted">Перед продолжением необходимо сменить начальный или сброшенный пароль.</p>
   <form id="requiredPasswordForm">
     <label for="requiredCurrent">Текущий пароль</label><input id="requiredCurrent" type="password" autocomplete="current-password" required />
-    <label for="requiredNew">Новый пароль</label><input id="requiredNew" type="password" autocomplete="new-password" minlength="6" required />
-    <label for="requiredConfirm">Повторите новый пароль</label><input id="requiredConfirm" type="password" autocomplete="new-password" minlength="6" required />
+    <label for="requiredNew">Новый пароль</label><input id="requiredNew" type="password" autocomplete="new-password" minlength="12" required aria-describedby="requiredNewHint" /><p id="requiredNewHint" class="muted" aria-live="polite"></p>
+    <label for="requiredConfirm">Повторите новый пароль</label><input id="requiredConfirm" type="password" autocomplete="new-password" minlength="12" required />
     <p id="requiredError" role="alert"></p>
     <button id="requiredSubmit" type="submit">Сменить пароль</button>
     <button id="requiredLogout" class="ghost" type="button">Выйти</button>
@@ -102,6 +105,7 @@
     <button class="ghost" id="btnLogout">Выйти</button>
   </div>
 
+  <div id="loginSecurityAlert" class="transport-status login-security-alert" role="status" aria-live="polite" style="display:none"></div>
   <div class="card">
     <h2>Состояние сервера</h2>
     <div class="stats">
@@ -114,12 +118,19 @@
   </div>
 
   <div class="card">
+    <h2>Журнал неудачных входов</h2>
+    <p class="muted">До 10 000 записей за 30 дней. Видимый серверу IP может быть адресом прокси.</p>
+    <button id="journalRefresh" class="ghost">Обновить</button>
+    <button id="journalMore" class="ghost" style="display:none">Показать ещё</button>
+    <pre id="journalContent" class="login-security-alert" role="status">Нажмите «Обновить».</pre>
+  </div>
+  <div class="card">
     <h2>Создать учётную запись</h2>
     <div class="row">
       <div><label>Логин *</label><input id="uLogin" placeholder="ivanov" /></div>
       <div><label>ФИО</label><input id="uName" placeholder="Иванов Иван Иванович" /></div>
       <div><label>Роль</label><select id="uRole"><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></div>
-      <div><label>Пароль *</label><input id="uPass" type="password" placeholder="мин. 6 символов" /></div>
+      <div><label>Пароль *</label><input id="uPass" type="password" placeholder="мин. 12 символов" aria-describedby="uPassHint" /><p id="uPassHint" class="muted" aria-live="polite"></p></div>
     </div>
     <div style="margin-top:12px"><button id="btnCreateUser">Создать</button></div>
     <p class="muted" style="margin-top:8px">Новый пользователь при первом входе обязан сменить пароль.</p>
@@ -138,6 +149,19 @@
 
 <div class="toast" id="toast"></div>
 
+<dialog id="resetDialog" aria-labelledby="resetTitle">
+  <form id="resetForm">
+    <h2 id="resetTitle">Сброс пароля: <span id="resetUserName"></span></h2>
+    <label for="resetPassword">Новый временный пароль (мин. 12 символов)</label>
+    <input id="resetPassword" type="password" autocomplete="new-password" minlength="12" required aria-describedby="resetPasswordHint" />
+    <p id="resetPasswordHint" class="muted" aria-live="polite"></p>
+    <p id="resetPasswordError" role="alert"></p>
+    <button id="resetSubmit" type="submit">Сбросить пароль</button>
+    <button id="resetCancel" type="button" class="ghost">Отмена</button>
+  </form>
+</dialog>
+
+<script src="password-strength.js"></script>
 <script>
 'use strict';
 const transportStatus = document.getElementById('transportStatus');
@@ -181,7 +205,7 @@ async function login() {
 }
 
 function logout() {
-  token = null; sessionStorage.removeItem('rdp_admin_token');
+  token = null; me = null; $('journalContent').textContent = ''; $('journalMore').style.display = 'none'; journalCursor = null; journalRequest++; $('loginSecurityAlert').style.display = 'none'; sessionStorage.removeItem('rdp_admin_token');
   $('appView').style.display = 'none'; $('requiredPasswordView').style.display = 'none'; $('requiredPasswordForm').reset(); $('requiredError').textContent = ''; $('lPass').value = ''; $('loginView').style.display = 'block';
 }
 
@@ -201,7 +225,7 @@ $('requiredPasswordForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const current = $('requiredCurrent').value, next = $('requiredNew').value;
   const error = $('requiredError'); error.textContent = '';
-  if (next.length < 6) { error.textContent = 'Новый пароль — минимум 6 символов'; return; }
+  if (Array.from(next).length < 12) { error.textContent = 'Новый пароль — минимум 12 символов'; return; }
   if (next !== $('requiredConfirm').value) { error.textContent = 'Пароли не совпадают'; return; }
   $('requiredSubmit').disabled = true;
   const activeToken = token;
@@ -245,18 +269,101 @@ async function toggleDisable(id, disabled) {
   catch (e) { toast(e.message); }
 }
 
-async function resetPass(id, username) {
-  const p = prompt(`Новый пароль для «${username}» (мин. 6 символов):`);
-  if (!p) return;
-  try { await api(`/users/${id}/reset-password`, { method: 'POST', body: { password: p } }); toast('Пароль сброшен. Пользователь сменит его при входе.'); refresh(); }
-  catch (e) { toast(e.message); }
+let resetUserId = null, resetGeneration = 0;
+function resetPass(id, username) {
+  resetUserId = id; resetGeneration++;
+  $('resetSubmit').disabled = false;
+  $('resetUserName').textContent = username;
+  $('resetPassword').value = '';
+  $('resetPasswordError').textContent = '';
+  $('resetPassword').dispatchEvent(new Event('input'));
+  $('resetDialog').showModal();
+  $('resetPassword').focus();
 }
+$('resetForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if ($('resetSubmit').disabled) return;
+  const id = resetUserId, generation = resetGeneration, password = $('resetPassword').value;
+  $('resetSubmit').disabled = true; $('resetPasswordError').textContent = '';
+  try {
+    await api(`/users/${id}/reset-password`, { method: 'POST', body: { password } });
+    if (generation !== resetGeneration) return;
+    $('resetDialog').close(); $('resetPassword').value = ''; resetUserId = null;
+    toast('Пароль сброшен. Пользователь сменит его при входе.'); refresh();
+  } catch (e) { if (generation === resetGeneration) $('resetPasswordError').textContent = e.message; }
+  finally { if (generation === resetGeneration) $('resetSubmit').disabled = false; }
+});
+$('resetCancel').addEventListener('click', () => { $('resetDialog').close(); });
+$('resetDialog').addEventListener('close', () => { $('resetPassword').value = ''; resetUserId = null; resetGeneration++; });
 
 async function removeUser(id, username) {
   if (!confirm(`Удалить учётную запись «${username}»? Действие необратимо.`)) return;
   try { await api('/users/' + id, { method: 'DELETE' }); toast('Учётная запись удалена'); refresh(); }
   catch (e) { toast(e.message); }
 }
+
+window.passwordStrength.bind($('requiredNew'), $('requiredNewHint'));
+window.passwordStrength.bind($('uPass'), $('uPassHint'));
+window.passwordStrength.bind($('resetPassword'), $('resetPasswordHint'));
+async function pollLoginSecurityAlerts() {
+  const node = $('loginSecurityAlert');
+  const activeToken = token, activeUser = me;
+  if (!activeToken || !activeUser || activeUser.role !== 'admin' || activeUser.must_change_password || $('appView').style.display === 'none') { node.style.display = 'none'; return; }
+  try {
+    const response = await fetch('/api/security/login-alerts', { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('unavailable');
+    const data = await response.json();
+    if (token !== activeToken || me !== activeUser) return;
+    if (!Number.isSafeInteger(data.failed) || !Number.isSafeInteger(data.blocked) || data.failed < 0 || data.blocked < 0 || data.windowMinutes !== 15) throw new Error('invalid');
+    const summary = `Вход: за последние 15 минут — неудачных попыток: ${data.failed}, отклонено ограничителем: ${data.blocked}. Счётчик этого процесса сервера.`;
+    const events = Array.isArray(data.events) ? data.events.slice(0, 100) : null;
+    const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
+    const lines = events ? events.map(event => {
+      const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
+      const kind = event.kind === 'blocked' ? 'отклонён ограничителем' : 'неудачный вход';
+      return `${time} — ${kind} — логин: ${safe(event.username) || 'не указан'} — IP: ${safe(event.ip) || 'неизвестен'}`;
+    }) : [];
+    node.textContent = summary + (events ? (lines.length ? '\nПоследние попытки (до 100):\n' + lines.join('\n') : '') : '\nДетали попыток недоступны в этой версии сервера.');
+    node.style.display = data.failed || data.blocked ? 'block' : 'none';
+  } catch {
+    if (token !== activeToken || me !== activeUser) return;
+    node.textContent = 'Не удалось проверить оповещения о входе; проверьте соединение и авторизацию.';
+    node.style.display = 'block';
+  }
+}
+setInterval(pollLoginSecurityAlerts, 30000);
+
+let journalCursor = null, journalRequest = 0;
+async function loadLoginJournal(append = false) {
+  const activeToken = token, activeUser = me;
+  if (!activeToken || activeUser?.role !== 'admin' || activeUser.must_change_password) return;
+  const request = ++journalRequest;
+  const cursor = append ? journalCursor : null;
+  if (append && !cursor) return;
+  if (!append) { journalCursor = null; $('journalContent').textContent = 'Загрузка…'; $('journalMore').style.display = 'none'; }
+  try {
+    const response = await fetch('' + '/api/security/login-journal' + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('unavailable');
+    const data = await response.json();
+    if (token !== activeToken || me !== activeUser || request !== journalRequest) return;
+    if (!Array.isArray(data.events) || data.events.length > 200 || (data.nextCursor !== null && (!Number.isSafeInteger(data.nextCursor) || data.nextCursor <= 0))) throw new Error('invalid');
+    const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
+    const lines = data.events.map(event => {
+      const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
+      return `${time} — ${event.kind === 'blocked' ? 'отклонён ограничителем' : 'неудачный вход'} — логин: ${safe(event.username) || 'не указан'} — IP: ${safe(event.ip) || 'неизвестен'}`;
+    });
+    const warning = data.writeFailed ? 'ВНИМАНИЕ: некоторые записи не удалось сохранить после запуска сервера.\n' : '';
+    $('journalContent').textContent = (append ? $('journalContent').textContent + '\n' : warning) + (lines.join('\n') || (append ? '' : 'Записей нет.'));
+    journalCursor = data.nextCursor;
+    $('journalMore').style.display = journalCursor ? 'inline-block' : 'none';
+  } catch {
+    if (token !== activeToken || me !== activeUser || request !== journalRequest) return;
+    $('journalContent').textContent = 'Не удалось загрузить журнал. Проверьте соединение, авторизацию и версию сервера.';
+    journalCursor = null; $('journalMore').style.display = 'none';
+  }
+}
+$('journalRefresh').addEventListener('click', () => loadLoginJournal());
+$('journalMore').addEventListener('click', () => loadLoginJournal(true));
 
 $('btnLogin').addEventListener('click', login);
 $('lPass').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });

@@ -27,12 +27,13 @@ const {
   buildRDCleanPathResponse,
   performRDPHandshake,
 } = require('../src/rdp-gateway');
-const { db } = require('../src/db');
+const { db, seedDefaultAdmin } = require('../src/db');
 const { signToken } = require('../src/auth');
 const { rdpTickets } = require('../src/rdp-tickets');
 const { WebSocket } = require('ws');
 
-before(() => {
+before(async () => {
+  await seedDefaultAdmin();
   db.prepare('UPDATE users SET must_change_password = 0 WHERE id = 1').run();
   db.prepare(
     `INSERT INTO connections (type, name, address, port, category, tags, username, description)
@@ -163,10 +164,16 @@ test('WebSocket принимает только одноразовый тике�
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/rdp?ticket=${mismatch}`);
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
   const request = tlv(0x30, Buffer.concat([
-    tlv(0xa0, derInt(3390)), tlv(0xa2, tlv(0x0c, Buffer.from('192.168.55.11:3390'))), tlv(0xa6, tlv(0x04, Buffer.from([0xe0, 0, 0, 0, 0, 0]))),
+    tlv(0xa0, derInt(3390)), tlv(0xa2, tlv(0x0c, Buffer.from('private-host-marker:3390'))), tlv(0xa6, tlv(0x04, Buffer.from([0xe0, 0, 0, 0, 0, 0]))),
   ]));
-  const result = new Promise((resolve) => ws.once('message', resolve)); ws.send(request);
-  assert.deepEqual(await result, buildRDCleanPathError(1, 403));
+  const captured = []; const originalWarn = console.warn;
+  console.warn = (...args) => captured.push(args.join(' '));
+  try {
+    const result = new Promise((resolve) => ws.once('message', resolve)); ws.send(request);
+    assert.deepEqual(await result, buildRDCleanPathError(1, 403));
+    assert.ok(captured.some(line => line.includes('цель не найдена')));
+    assert.ok(captured.every(line => !line.includes('private-host-marker')));
+  } finally { console.warn = originalWarn; }
   ws.terminate();
 
   // Закрываем все оставшиеся сокеты (в т.ч. апгрейднутые), иначе server.close() зависает
@@ -227,4 +234,54 @@ test('RDP WebSocket quota is per user, consumes denied tickets and frees slots o
   const serverClosed = new Promise((resolve) => serverSocket.once('close', resolve));
   first.socket.close(); await serverClosed;
   const replacement = await open(issue(1)); assert.equal(replacement.status, 101);
+});
+
+test('relay never logs forwarded data or error text', () => {
+  const { EventEmitter } = require('node:events');
+  const { setupRelay } = require('../src/rdp-gateway');
+  const ws = new EventEmitter(); ws.readyState = 1; ws.send = () => {}; ws.close = () => { ws.readyState = 3; };
+  const socket = new EventEmitter(); socket.destroyed = false; socket.write = () => {}; socket.destroy = () => { socket.destroyed = true; };
+  const logs = []; const originalLog = console.log, originalError = console.error;
+  console.log = (...args) => logs.push(args.join(' ')); console.error = (...args) => logs.push(args.join(' '));
+  try {
+    setupRelay(ws, socket, '[rdp]');
+    ws.emit('message', Buffer.from('clipboard-secret-marker'), true);
+    socket.emit('data', Buffer.from('rdp-secret-marker'));
+    ws.emit('error', new Error('websocket-secret-marker'));
+    socket.emit('error', new Error('tls-secret-marker'));
+    assert.ok(logs.length > 0);
+    for (const marker of ['clipboard-secret-marker', 'rdp-secret-marker', 'websocket-secret-marker', 'tls-secret-marker']) assert.ok(logs.every(line => !line.includes(marker)));
+  } finally { console.log = originalLog; console.error = originalError; }
+});
+
+test('revocation terminates only the affected open RDP websockets', async (t) => {
+  const authEvents = require('../src/auth-events');
+  const userId = Number(db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'employee')").run('revocation-user', 'test').lastInsertRowid);
+  const server = http.createServer(); const wss = attachRdpGateway(server);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve)); await new Promise(resolve => server.close(resolve)); });
+  const connect = async id => {
+    const ticket = rdpTickets.issue({ userId: id, tokenVersion: 0, connectionId: 1, ip: '127.0.0.1' });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); }); return ws;
+  };
+  const one = await connect(1), two = await connect(userId);
+  const closed = new Promise(resolve => one.once('close', resolve));
+  db.prepare('UPDATE users SET token_version = token_version + 1 WHERE id = 1').run();
+  authEvents.emit('revoked', 1); await closed;
+  assert.equal(one.readyState, WebSocket.CLOSED); assert.equal(two.readyState, WebSocket.OPEN);
+  db.prepare('UPDATE users SET token_version = 0 WHERE id = 1').run();
+});
+
+test('gateway detects database revocation without in-process notification', async (t) => {
+  const id = Number(db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'employee')").run('external-revocation-user', 'test').lastInsertRowid);
+  const server = http.createServer(); const wss = attachRdpGateway(server, { sessionCheckIntervalMs: 50 });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve)); await new Promise(resolve => server.close(resolve)); });
+  const ticket = rdpTickets.issue({ userId: id, tokenVersion: 0, connectionId: 1, ip: '127.0.0.1' });
+  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  const closed = new Promise(resolve => ws.once('close', resolve));
+  db.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(id);
+  await closed; assert.equal(ws.readyState, WebSocket.CLOSED);
 });

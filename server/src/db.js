@@ -5,7 +5,7 @@
  */
 const path = require('path');
 const fs = require('fs');
-const crypto = require('crypto');
+const { passwords } = require('./password-hasher');
 const { DatabaseSync } = require('node:sqlite');
 const { APP_HOME } = require('./paths');
 const { createTokenSecretProvider } = require('./token-secret');
@@ -35,6 +35,15 @@ CREATE TABLE IF NOT EXISTS users (
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS login_failure_journal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  occurred_at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('failed', 'blocked')),
+  username TEXT NOT NULL,
+  ip TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_failure_journal_time ON login_failure_journal(occurred_at);
 
 CREATE TABLE IF NOT EXISTS connections (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,42 +120,19 @@ if (!connectionsSchema.includes("'ssh'") || !connectionsSchema.includes("'sftp'"
   finally { db.exec('PRAGMA foreign_keys = ON'); }
 }
 
-/* ---------- Хеширование паролей (scrypt) ---------- */
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(String(password), salt, 64, { N: 16384, r: 8, p: 1 });
-  return `scrypt$16384$${salt.toString('hex')}$${hash.toString('hex')}`;
-}
-
-function verifyPassword(password, stored) {
-  try {
-    const [scheme, nStr, saltHex, hashHex] = String(stored).split('$');
-    if (scheme !== 'scrypt') return false;
-    const salt = Buffer.from(saltHex, 'hex');
-    const expected = Buffer.from(hashHex, 'hex');
-    const actual = crypto.scryptSync(String(password), salt, expected.length, { N: Number(nStr), r: 8, p: 1 });
-    return crypto.timingSafeEqual(actual, expected);
-  } catch {
-    return false;
-  }
-}
-
 /* ---------- Секрет для подписи токенов ---------- */
 const getTokenSecret = createTokenSecretProvider({ dataDir: DATA_DIR });
 
 /* ---------- Первичное наполнение: учётная запись администратора ---------- */
-function seedDefaultAdmin() {
-  const row = db.prepare('SELECT COUNT(*) AS c FROM users').get();
-  if (row.c > 0) return null;
+async function seedDefaultAdmin() {
+  if (db.prepare('SELECT 1 FROM users LIMIT 1').get()) return null;
   const password = process.env.RDP_MANAGER_ADMIN_PASSWORD || 'admin123';
-  db.prepare(
-    `INSERT INTO users (username, full_name, password_hash, role, must_change_password)
-     VALUES (?, ?, ?, 'admin', 1)`
-  ).run('admin', 'Администратор', hashPassword(password));
-  // Never retain the initial password in exported application state.
-  return { username: 'admin', usesDefaultPassword: password === 'admin123' };
+  const hash = await passwords.hash(password);
+  // Recheck inside the INSERT itself: another process may have created a
+  // user while the asynchronous hash was being derived. Never overwrite it.
+  const result = db.prepare(`INSERT INTO users (username, full_name, password_hash, role, must_change_password)
+    SELECT ?, ?, ?, 'admin', 1 WHERE NOT EXISTS (SELECT 1 FROM users)`).run('admin', 'Администратор', hash);
+  return result.changes ? { username: 'admin', usesDefaultPassword: password === 'admin123' } : null;
 }
 
-const seededAdmin = seedDefaultAdmin();
-
-module.exports = { db, DATA_DIR, hashPassword, verifyPassword, getTokenSecret, seededAdmin };
+module.exports = { db, DATA_DIR, getTokenSecret, seedDefaultAdmin };

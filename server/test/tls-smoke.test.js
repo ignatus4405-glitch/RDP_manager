@@ -29,7 +29,7 @@ test('server supports TLS and encrypted connection secrets on the HTTPS endpoint
   assert.equal((await request(p, '/api/health')).headers['strict-transport-security'], 'max-age=31536000');
   const login = await request(p, '/api/login', 'POST', { username: 'admin', password: 'admin123' }); let token = login.data.token;
   assert.equal(login.status, 200);
-  const changed = await request(p, '/api/change-password', 'POST', { current_password: 'admin123', new_password: 'newpassword' }, token);
+  const changed = await request(p, '/api/change-password', 'POST', { current_password: 'admin123', new_password: 'new-password-phrase' }, token);
   assert.equal(changed.status, 200); token = changed.data.token;
   const created = await request(p, '/api/connections', 'POST', { type: 'rdp', name: 'TLS', address: 'example.test' }, token);
   const url = `/api/connections/${created.data.connection.id}/secret`;

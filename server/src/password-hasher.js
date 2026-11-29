@@ -23,14 +23,19 @@ function createPasswordHasher({ concurrency = 4, maxQueue = 64, derive = scrypt 
     return `scrypt$16384$${salt.toString('hex')}$${result.toString('hex')}`;
   }
   async function verify(password, stored) {
-    const [scheme, nStr, saltHex, hashHex] = String(stored || '').split('$');
-    // The application only creates hashes with these parameters; reject
-    // malformed records before running attacker-controlled work factors.
-    if (scheme !== 'scrypt' || nStr !== '16384' || !/^[a-f0-9]{32}$/i.test(saltHex || '') || !/^[a-f0-9]{128}$/i.test(hashHex || '')) return false;
-    const salt = Buffer.from(saltHex, 'hex'), expected = Buffer.from(hashHex, 'hex');
+    const parts = String(stored || '').split('$');
+    // Never derive attacker-controlled work factors. Malformed records still
+    // use the dummy hash to avoid a fast path that distinguishes accounts.
+    const [scheme, nStr, saltHex, hashHex] = parts;
+    const valid = parts.length === 4 && scheme === 'scrypt' && nStr === '16384' && /^[a-f0-9]{32}$/i.test(saltHex || '') && /^[a-f0-9]{128}$/i.test(hashHex || '');
+    const [, , safeSalt, safeHash] = valid ? parts : DUMMY.split('$');
+    const salt = Buffer.from(safeSalt, 'hex'), expected = Buffer.from(safeHash, 'hex');
     const result = await run(() => derive(String(password), salt, expected.length, { N: 16384, r: 8, p: 1 }));
-    return crypto.timingSafeEqual(result, expected);
+    const matches = crypto.timingSafeEqual(result, expected);
+    return valid && matches;
   }
   return { hash, verify };
 }
-module.exports = { createPasswordHasher, DUMMY };
+// Startup and API work share one bounded queue.
+const passwords = createPasswordHasher();
+module.exports = { createPasswordHasher, passwords, DUMMY };
