@@ -10,7 +10,7 @@ window.initConnectionJournal = function ({ baseUrl, session, isVisible }) {
   function reset() { request++; cursor = null; filters = null; body.textContent = ''; status.textContent = ''; more.hidden = true; }
   function readFilters() {
     const params = new URLSearchParams();
-    for (const [field, key] of [['connectionJournalUser','username'], ['connectionJournalName','connection'], ['connectionJournalType','type'], ['connectionJournalResult','outcome']]) {
+    for (const [field, key] of [['connectionJournalUser','username'], ['connectionJournalRemoteUser','remote_username'], ['connectionJournalName','connection'], ['connectionJournalType','type'], ['connectionJournalResult','outcome']]) {
       const value = $(field).value.trim(); if (value) params.set(key, value);
     }
     for (const [field, key, next] of [['connectionJournalFrom','from',false], ['connectionJournalTo','to',true]]) {
@@ -39,7 +39,7 @@ window.initConnectionJournal = function ({ baseUrl, session, isVisible }) {
       for (const event of data.events) {
         const row = document.createElement('tr');
         const duration = Number.isSafeInteger(event.ended_at) && Number.isSafeInteger(event.connected_at) && event.ended_at >= event.connected_at ? `${Math.floor((event.ended_at - event.connected_at) / 1000)} с` : '—';
-        for (const value of [dateText(event.started_at), safe(event.username), safe(event.connection_name), safe(event.connection_type).toUpperCase(), labels[event.outcome] || 'Неизвестно', dateText(event.ended_at), duration]) {
+        for (const value of [dateText(event.started_at), safe(event.username), safe(event.remote_username) || 'Неизвестно', safe(event.connection_name), safe(event.connection_type).toUpperCase(), labels[event.outcome] || 'Неизвестно', dateText(event.ended_at), duration]) {
           const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
         }
         fragment.appendChild(row);
@@ -53,5 +53,9 @@ window.initConnectionJournal = function ({ baseUrl, session, isVisible }) {
   }
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   more.addEventListener('click', () => { void load(true); });
+  $('connectionJournalClear').addEventListener('click', () => {
+    for (const id of ['connectionJournalFrom', 'connectionJournalTo', 'connectionJournalUser', 'connectionJournalRemoteUser', 'connectionJournalName', 'connectionJournalType', 'connectionJournalResult']) $(id).value = '';
+    void load();
+  });
   return { load, reset };
 };

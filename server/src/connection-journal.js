@@ -4,11 +4,11 @@ function createConnectionJournal(db, { now = Date.now, maxEntries = 10000, maxAg
   const expire = db.prepare('DELETE FROM connection_session_journal WHERE started_at < ?');
   const trim = db.prepare('DELETE FROM connection_session_journal WHERE id <= COALESCE((SELECT id FROM connection_session_journal ORDER BY id DESC LIMIT 1 OFFSET ?), 0)');
   function cleanup() { expire.run(now() - maxAgeMs); trim.run(maxEntries); }
-  function start(user, connection) {
+  function start(user, connection, remoteUsername = null) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const id = db.prepare(`INSERT INTO connection_session_journal (user_id, token_version, username, connection_id, connection_name, connection_type, started_at, outcome)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`).run(user.id, user.tokenVersion, user.username, connection.id, connection.name, connection.type, now()).lastInsertRowid;
+      const id = db.prepare(`INSERT INTO connection_session_journal (user_id, token_version, username, remote_username, connection_id, connection_name, connection_type, started_at, outcome)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(user.id, user.tokenVersion, user.username, remoteUsername, connection.id, connection.name, connection.type, now()).lastInsertRowid;
       cleanup(); db.exec('COMMIT'); return Number(id);
     } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
   }
@@ -25,12 +25,12 @@ function createConnectionJournal(db, { now = Date.now, maxEntries = 10000, maxAg
     const where = ['id < ?']; const params = [filters.before || Number.MAX_SAFE_INTEGER];
     if (filters.from !== undefined) { where.push('started_at >= ?'); params.push(filters.from); }
     if (filters.to !== undefined) { where.push('started_at < ?'); params.push(filters.to); }
-    for (const [filter, column] of [['username', 'username'], ['connection', 'connection_name']]) {
+    for (const [filter, column] of [['username', 'username'], ['remote_username', 'remote_username'], ['connection', 'connection_name']]) {
       if (filters[filter]) { where.push(`unicode_contains(${column}, ?) = 1`); params.push(filters[filter]); }
     }
     if (filters.type) { where.push('connection_type = ?'); params.push(filters.type); }
     if (filters.outcome) { where.push('outcome = ?'); params.push(filters.outcome); }
-    const rows = db.prepare(`SELECT id, username, connection_id, connection_name, connection_type, started_at, connected_at, ended_at, outcome FROM connection_session_journal WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 201`).all(...params);
+    const rows = db.prepare(`SELECT id, username, remote_username, connection_id, connection_name, connection_type, started_at, connected_at, ended_at, outcome FROM connection_session_journal WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 201`).all(...params);
     const events = rows.slice(0, 200); return { events, nextCursor: rows.length > 200 ? events[events.length - 1].id : null };
   }
   return { start, event, list, cleanup };

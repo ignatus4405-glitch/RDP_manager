@@ -184,15 +184,16 @@
 <form id="connectionJournalFilter" class="connection-journal-filters">
 <label>С даты <input id="connectionJournalFrom" type="date"></label>
 <label>По дату <input id="connectionJournalTo" type="date"></label>
-<label>Пользователь <input id="connectionJournalUser" maxlength="100"></label>
-<label>Подключение <input id="connectionJournalName" maxlength="100"></label>
+<label>Пользователь RDP Manager<input id="connectionJournalUser" maxlength="100" placeholder="Логин в менеджере" autocomplete="off"></label>
+<label>Удалённый пользователь<input id="connectionJournalRemoteUser" maxlength="256" placeholder="Логин подключения" autocomplete="off"></label>
+<label>Подключение<input id="connectionJournalName" maxlength="100" placeholder="Название карточки" autocomplete="off"></label>
 <label>Тип <select id="connectionJournalType"><option value="">Все</option><option value="rdp">RDP</option><option value="rustdesk">RustDesk</option><option value="anydesk">AnyDesk</option><option value="ssh">SSH</option><option value="sftp">SFTP</option><option value="web">Веб</option></select></label>
 <label>Результат <select id="connectionJournalResult"><option value="">Все</option><option value="connected">Подключено</option><option value="failed">Ошибка</option><option value="unknown">Неизвестно</option><option value="pending">Нет данных</option></select></label>
-<button type="submit">Найти</button></form>
-<p class="muted">Данные сообщает клиент: запись может отсутствовать или быть недостоверной. Для внешних программ и веб-входа результат может быть неизвестен.</p>
+<div class="connection-journal-actions"><button type="submit" class="journal-search-button">Показать</button><button type="button" id="connectionJournalClear" class="journal-clear-button">Сбросить</button></div></form>
+<p class="muted">Данные сообщает клиент и они могут быть неполными. Удалённый логин — введённый при подключении RDP, SSH или SFTP, а не подтверждение сервером; для остальных и старых записей — «Неизвестно».</p>
 <p id="connectionJournalStatus" role="status" aria-live="polite"></p>
-<div class="table-wrap journal-table"><table class="table"><thead><tr><th>Начало</th><th>Пользователь</th><th>Подключение</th><th>Тип</th><th>Результат</th><th>Окончание</th><th>Длительность</th></tr></thead><tbody id="connectionJournalBody"></tbody></table></div>
-<button type="button" id="connectionJournalMore" hidden>Показать ещё</button>
+<div class="table-wrap journal-table"><table class="table"><thead><tr><th>Начало</th><th>Пользователь RDP Manager</th><th>Удалённый пользователь</th><th>Подключение</th><th>Тип</th><th>Результат</th><th>Окончание</th><th>Длительность</th></tr></thead><tbody id="connectionJournalBody"></tbody></table></div>
+<button type="button" id="connectionJournalMore" class="journal-more-button" hidden>Показать ещё</button>
 </section>
 
     <!-- ===== Профиль ===== -->

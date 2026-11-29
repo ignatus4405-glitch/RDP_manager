@@ -21,7 +21,7 @@ const state = {
 // Best effort, client-reported lifecycle. Queue updates behind the start request
 // so fast failures/closures cannot overtake it; never block a connection.
 window.connectionAudit = {
-  start(connection) {
+  start(connection, remoteUsername = null) {
     const token = state.token, server = state.serverUrl, user = state.user;
     if (!token || !user || !Number.isSafeInteger(connection?.id)) return null;
     let ended = false, isConnected = false;
@@ -30,7 +30,7 @@ window.connectionAudit = {
       if (!response.ok) throw new Error('audit unavailable');
       return response.json();
     };
-    let chain = send('/start', { connection_id: connection.id }).then(data => {
+    let chain = send('/start', { connection_id: connection.id, ...(typeof remoteUsername === 'string' && remoteUsername ? { remote_username: remoteUsername.slice(0, 256) } : {}) }).then(data => {
       if (!Number.isSafeInteger(data.id) || data.id < 1) throw new Error('invalid audit response');
       return data.id;
     }).catch(() => { if (state.token === token && state.user === user) toast('Не удалось записать подключение в журнал.', true); return null; });
@@ -934,7 +934,7 @@ async function startEmbeddedRdp() {
     return;
   }
 
-  rdpSession.audit = window.connectionAudit.start(conn);
+  rdpSession.audit = window.connectionAudit.start(conn, credentials.qualifiedUsername);
   const attempt = ++rdpConnectionAttempt;
   const isCurrentAttempt = () => attempt === rdpConnectionAttempt;
   const connectBtn = $('rdpConnectBtn');
@@ -1150,7 +1150,7 @@ $('rdpExternalBtn').addEventListener('click', () => {
     let username;
     try { username = window.rdpCredentials($('rdpUsername').value, $('rdpDomain').value).qualifiedUsername; }
     catch (error) { toast(error.message, true); return; }
-    const audit = window.connectionAudit.start(conn);
+    const audit = window.connectionAudit.start(conn, username);
     window.rdpManager.launch({ type: 'rdp', name: conn.name, address: conn.address, port: conn.port, username })
       .then((r) => { if (r.ok) audit?.unknown(); else audit?.failed(); toast(r.message, !r.ok); }).catch(() => { audit?.failed(); toast('Не удалось запустить подключение.', true); });
   } else {
