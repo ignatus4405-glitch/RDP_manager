@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS connection_session_journal (
   user_id INTEGER NOT NULL,
   token_version INTEGER NOT NULL,
   username TEXT NOT NULL,
+  remote_username TEXT,
   connection_id INTEGER NOT NULL,
   connection_name TEXT NOT NULL,
   connection_type TEXT NOT NULL,
@@ -100,6 +101,8 @@ CREATE INDEX IF NOT EXISTS idx_documents_category ON documents(category);
 // existing pagination remains stable. Multiple starting processes serialize.
 db.exec('BEGIN IMMEDIATE');
 try {
+  const journalColumns = new Set(db.prepare('PRAGMA table_info(connection_session_journal)').all().map(column => column.name));
+  if (!journalColumns.has('remote_username')) db.exec('ALTER TABLE connection_session_journal ADD COLUMN remote_username TEXT');
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'login_failure_journal'").get()) {
     db.exec(`INSERT INTO login_journal (id, occurred_at, kind, username, ip)
       SELECT id, occurred_at, kind, username, ip FROM login_failure_journal;

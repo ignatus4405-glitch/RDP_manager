@@ -43,9 +43,10 @@ test('SSH clipboard shortcuts, controls and session safety', async () => {
   }
   const ssh = { onEvent(f) { onEvent = f; }, open: async () => ({ id: 'session' }), close: async () => {}, resize: async () => {}, write: async (...args) => { writes.push(args); } };
   const auditEvents = [];
-  const window = { connectionAudit: { start() { auditEvents.push('start'); return { connected() { auditEvents.push('connected'); }, ended() { auditEvents.push('ended'); }, failed() { auditEvents.push('failed'); } }; } }, addEventListener() {}, confirm: () => allow, SshTerminal: { Terminal, FitAddon: class { fit() {} } }, rdpManager: { ssh, readClipboard: () => deferred || Promise.resolve(clipboard), writeClipboard: async (s) => { copied.push(s); } } };
+  const window = { connectionAudit: { start(_conn, username) { auditEvents.push('start:' + username); return { connected() { auditEvents.push('connected'); }, ended() { auditEvents.push('ended'); }, failed() { auditEvents.push('failed'); } }; } }, addEventListener() {}, confirm: () => allow, SshTerminal: { Terminal, FitAddon: class { fit() {} } }, rdpManager: { ssh, readClipboard: () => deferred || Promise.resolve(clipboard), writeClipboard: async (s) => { copied.push(s); } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/ssh.js'), 'utf8'), { window, document, console, Date, Number, String, Uint8Array, TextEncoder });
   window.openEmbeddedSsh({ type: 'ssh', name: 'Test', address: 'example', username: 'user' });
+  elements.sshUsername.value = 'manually-entered';
   elements.sshForm.emit('submit'); await tick(); onEvent({ id: 'session', type: 'ready' });
   function key(key, options = {}) { return instance.key({ key, type: 'keydown', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() {}, ...options }); }
   assert.equal(key('c', { ctrlKey: true }), true); // Interrupt remains with xterm.
@@ -57,5 +58,5 @@ test('SSH clipboard shortcuts, controls and session safety', async () => {
   clipboard = 'danger\ncommand'; elements.sshPaste.click(); await tick(); assert.equal(instance.pastes.length, 2);
   allow = true; elements.sshPaste.click(); await tick(); assert.equal(instance.pastes.length, 3);
   clipboard = 'x'.repeat(60001); elements.sshPaste.click(); await tick(); assert.equal(instance.pastes.length, 3);
-  let resolve; deferred = new Promise((r) => { resolve = r; }); elements.sshPaste.click(); onEvent({ id: 'session', type: 'close' }); assert.deepEqual(auditEvents, ['start', 'connected', 'ended']); resolve('late'); await tick(); assert.equal(instance.pastes.length, 3);
+  let resolve; deferred = new Promise((r) => { resolve = r; }); elements.sshPaste.click(); onEvent({ id: 'session', type: 'close' }); assert.deepEqual(auditEvents, ['start:manually-entered', 'connected', 'ended']); resolve('late'); await tick(); assert.equal(instance.pastes.length, 3);
 });

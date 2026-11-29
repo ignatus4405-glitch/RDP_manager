@@ -16,9 +16,9 @@ test('connection lifecycle reports in order even when connection closes before s
     return { ok: true, json: async () => ({ ok: true }) };
   } });
   vm.runInContext(auditCode, ctx);
-  const tracker = ctx.window.connectionAudit.start({ id: 5, password: 'not-sent' });
+  const tracker = ctx.window.connectionAudit.start({ id: 5, password: 'not-sent' }, 'DOMAIN\\user');
   tracker.connected(); tracker.ended(); tracker.failed();
-  assert.equal(calls.length, 1); assert.deepEqual(calls[0].body, { connection_id: 5 });
+  assert.equal(calls.length, 1); assert.deepEqual(calls[0].body, { connection_id: 5, remote_username: 'DOMAIN\\user' });
   resolveStart({ ok: true, json: async () => ({ id: 42 }) });
   for (let i = 0; i < 6; i++) await new Promise(setImmediate);
   assert.deepEqual(calls.slice(1).map(call => call.body.event), ['connected', 'ended']);
@@ -44,17 +44,20 @@ test('admin journal uses filters and text-only rows, discards late responses on 
     appendChild(el) { if (el.fragment) this.children.push(...el.children); else this.children.push(el); }
     addEventListener(type, fn) { this.listeners[type] = fn; }
   }
-  const ids = ['connectionJournalFilter','connectionJournalBody','connectionJournalStatus','connectionJournalMore','connectionJournalUser','connectionJournalName','connectionJournalType','connectionJournalResult','connectionJournalFrom','connectionJournalTo'];
+  const ids = ['connectionJournalFilter','connectionJournalBody','connectionJournalStatus','connectionJournalMore','connectionJournalUser','connectionJournalRemoteUser','connectionJournalClear','connectionJournalName','connectionJournalType','connectionJournalResult','connectionJournalFrom','connectionJournalTo'];
   const nodes = Object.fromEntries(ids.map(id => [id, new El()])); let resolve, url;
   const user = { role: 'admin' }, state = { token: 't', user };
   const document = { getElementById: id => nodes[id], createElement: () => new El(), createDocumentFragment: () => Object.assign(new El(), { fragment: true }) };
   const ctx = vm.createContext({ window: {}, document, URLSearchParams, AbortSignal, fetch: (u) => { url = u; return new Promise(r => { resolve = r; }); } });
   vm.runInContext(script, ctx);
   const ui = ctx.window.initConnectionJournal({ baseUrl: () => '', session: () => state, isVisible: () => true });
-  nodes.connectionJournalUser.value = 'Иван'; nodes.connectionJournalType.value = 'ssh';
-  const pending = ui.load(); assert.match(url, /type=ssh/); assert.match(url, /username=/);
-  resolve({ ok: true, json: async () => ({ events: [{ started_at: 1000, username: '<script>', connection_name: 'Test', connection_type: 'ssh', outcome: 'connected', ended_at: 5000 }], nextCursor: null }) }); await pending;
-  assert.equal(nodes.connectionJournalBody.children.length, 1); assert.equal(nodes.connectionJournalBody.children[0].children.length, 7); assert.match(nodes.connectionJournalBody.textContent, /<script>/); assert.equal(nodes.connectionJournalBody.innerHTML, undefined);
+  nodes.connectionJournalUser.value = 'Иван'; nodes.connectionJournalType.value = 'ssh'; nodes.connectionJournalRemoteUser.value = 'alice';
+  const pending = ui.load(); assert.match(url, /type=ssh/); assert.match(url, /username=/); assert.match(url, /remote_username=alice/);
+  resolve({ ok: true, json: async () => ({ events: [{ started_at: 1000, username: '<script>', remote_username: '<img>', connection_name: 'Test', connection_type: 'ssh', outcome: 'connected', ended_at: 5000 }], nextCursor: null }) }); await pending;
+  assert.equal(nodes.connectionJournalBody.children.length, 1); assert.equal(nodes.connectionJournalBody.children[0].children.length, 8); assert.match(nodes.connectionJournalBody.textContent, /<script>/); assert.match(nodes.connectionJournalBody.textContent, /<img>/); assert.equal(nodes.connectionJournalBody.innerHTML, undefined);
   const late = ui.load(); ui.reset(); resolve({ ok: true, json: async () => ({ events: [{ username: 'STALE' }], nextCursor: null }) }); await late;
   assert.equal(nodes.connectionJournalBody.textContent, '');
+  nodes.connectionJournalClear.listeners.click(); assert.equal(nodes.connectionJournalUser.value, ''); assert.equal(nodes.connectionJournalRemoteUser.value, ''); assert.equal(nodes.connectionJournalType.value, '');
+  resolve({ ok: true, json: async () => ({ events: [{ started_at: 1, username: 'manager', connection_name: 'legacy', connection_type: 'rdp', outcome: 'unknown' }], nextCursor: null }) });
+  await new Promise(setImmediate); assert.match(nodes.connectionJournalBody.textContent, /Неизвестно/);
 });

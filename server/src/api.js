@@ -116,7 +116,10 @@ router.post('/connection-journal/start', requireAuth, (req, res) => {
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Некорректное подключение.' });
   const connection = db.prepare('SELECT id, name, type FROM connections WHERE id = ?').get(id);
   if (!connection) return res.status(404).json({ error: 'Подключение не найдено.' });
-  const journalId = connectionJournal.start(req.user, connection);
+  const remote = req.body?.remote_username;
+  if (remote !== undefined && remote !== null && (typeof remote !== 'string' || remote.length > 256)) return res.status(400).json({ error: 'Некорректный удалённый пользователь.' });
+  const remoteUsername = ['rdp', 'ssh', 'sftp'].includes(connection.type) && typeof remote === 'string' ? remote.trim().replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�') || null : null;
+  const journalId = connectionJournal.start(req.user, connection, remoteUsername);
   res.set('Cache-Control', 'no-store'); return res.status(201).json({ id: journalId });
 });
 router.post('/connection-journal/:id/event', requireAuth, (req, res) => {
@@ -133,9 +136,9 @@ router.get('/connection-journal', requireAuth, requireAdmin, (req, res) => {
     if (typeof q[key] !== 'string' || !/^\d{1,16}$/.test(q[key]) || !Number.isSafeInteger(Number(q[key])) || (key === 'before' && Number(q[key]) < 1)) return res.status(400).json({ error: 'Некорректный фильтр журнала.' });
     filters[key] = Number(q[key]);
   }
-  for (const key of ['username', 'connection', 'type', 'outcome']) {
+  for (const key of ['username', 'remote_username', 'connection', 'type', 'outcome']) {
     if (q[key] === undefined) continue;
-    if (typeof q[key] !== 'string' || q[key].length > 100) return res.status(400).json({ error: 'Некорректный фильтр журнала.' });
+    if (typeof q[key] !== 'string' || q[key].length > (key === 'remote_username' ? 256 : 100)) return res.status(400).json({ error: 'Некорректный фильтр журнала.' });
     filters[key] = q[key].trim();
   }
   if (filters.type && !VALID_TYPES.includes(filters.type)) return res.status(400).json({ error: 'Некорректный тип.' });

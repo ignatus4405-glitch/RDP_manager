@@ -448,9 +448,10 @@
   $('sshForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!conn || !window.rdpManager?.ssh) { $('sshError').textContent = 'SSH/SFTP доступен только в десктоп-клиенте.'; return; }
-    audit?.ended(); audit = window.connectionAudit?.start(conn) || null;
+    audit?.ended();
     const revision = ++generation; $('sshError').textContent = ''; $('sshConnect').disabled = true; status('Подключение…');
     const selected = conn; const options = { host: conn.address, port: conn.port || 22, username: $('sshUsername').value.trim(), password: $('sshPassword').value, mode: conn.type };
+    audit = window.connectionAudit?.start(conn, options.username) || null;
     pending = true; earlyEvents = [];
     try {
       const result = await window.rdpManager.ssh.open(options);
