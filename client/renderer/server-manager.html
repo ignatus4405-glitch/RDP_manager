@@ -27,9 +27,12 @@
     </section>
 
     <section class="card update-card">
-      <div class="section-title"><div><h2>Обновления</h2><p id="updateMessage">Проверка обновлений сервера…</p></div><span class="update-mark">↻</span></div>
+      <div class="section-title"><div><h2>Обновления сервера</h2><p id="serverUpdateMessage" role="status">Проверка версии серверного компонента…</p></div><span class="update-mark">↻</span></div>
+      <div class="actions"><button id="btnCheckServerUpdates" class="secondary">Проверить версию сервера</button><button id="btnServerRelease" class="secondary hidden">Открыть серверный релиз</button></div>
+      <p class="hint">Сравнивается версия установленного серверного компонента с последним релизом. Установка выполняется единым установщиком ниже или вручную со страницы релиза.</p>
+      <h3>Обновление установленной программы</h3><p id="updateMessage" role="status">Проверка установщика…</p>
       <div class="actions">
-        <button id="btnCheckUpdates" class="secondary">Проверить обновления</button>
+        <button id="btnCheckUpdates" class="secondary">Проверить установщик</button>
         <button id="btnInstallUpdate" class="primary hidden">Установить обновление</button>
         <button id="btnRelease" class="secondary hidden">Открыть релиз</button>
       </div>

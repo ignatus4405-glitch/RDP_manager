@@ -7,6 +7,8 @@
  *   RDP_MANAGER_SECRET        — секрет подписи токенов (по умолчанию генерируется в data/secret.key)
  *   RDP_MANAGER_ADMIN_PASSWORD — пароль учётной записи admin при первом запуске (по умолчанию admin123)
  *   RDP_MANAGER_TLS_CERT / RDP_MANAGER_TLS_KEY — PEM-сертификат и закрытый ключ для HTTPS/WSS
+ *   RDP_MANAGER_MAX_RDP_SESSIONS — максимальное число RDP WebSocket-сессий на пользователя (по умолчанию 20)
+ *   RDP_MANAGER_API_RATE_LIMIT — число HTTP API-запросов на IP за минуту (по умолчанию 300)
  */
 const http = require('http');
 const https = require('https');
@@ -15,6 +17,9 @@ const fs = require('fs');
 const { installConsoleFileLogger } = require('./file-logger');
 const { safeRequestPath } = require('./request-log');
 const { HTTP_TIMEOUT_OPTIONS } = require('./http-timeouts');
+const { handleJsonError } = require('./json-error-handler');
+const { handleServerError } = require('./server-error-handler');
+const { createApiRateLimiter } = require('./api-rate-limiter');
 try { installConsoleFileLogger(); }
 catch (error) { console.warn('Не удалось открыть файл журнала сервера:', error.message); }
 const express = require('express');
@@ -38,7 +43,11 @@ app.use((req, res, next) => {
   if (req.socket.encrypted) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   next();
 });
+// Reject excessive API traffic before parsing request bodies.
+app.use('/api', createApiRateLimiter().middleware);
 app.use(express.json({ limit: '2mb' }));
+// Body-parser errors may carry credentials; never forward the raw error.
+app.use(handleJsonError);
 
 // Простой лог запросов
 app.use('/api', (req, res, next) => {
@@ -64,11 +73,7 @@ if (webMode) {
 
 // 404 для API и обработчик ошибок
 app.use('/api', (req, res) => res.status(404).json({ error: 'Маршрут не найден' }));
-// eslint-disable-next-line no-unused-vars
-app.use((err, req, res, next) => {
-  console.error('Ошибка сервера:', err);
-  res.status(500).json({ error: 'Внутренняя ошибка сервера' });
-});
+app.use(handleServerError);
 
 const certPath = process.env.RDP_MANAGER_TLS_CERT;
 const keyPath = process.env.RDP_MANAGER_TLS_KEY;
@@ -95,6 +100,7 @@ server.listen(PORT, HOST, () => {
     console.log('  Создана учётная запись администратора:');
     console.log(`    логин:  ${seededAdmin.username}`);
     console.log('    начальный пароль задан политикой установки; смените его при первом входе.');
+    if (seededAdmin.usesDefaultPassword) console.warn('  ВНИМАНИЕ: используется известный стандартный пароль администратора. Ограничьте сетевой доступ и немедленно смените пароль.');
   }
   console.log('==============================================');
 });

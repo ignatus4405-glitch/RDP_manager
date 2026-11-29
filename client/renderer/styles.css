@@ -77,6 +77,9 @@ button { font-family: inherit; cursor: pointer; }
   border-radius: 10px; padding: 11px 13px; font-size: 14px; outline: none; user-select: text;
 }
 .login-card input:focus { border-color: var(--accent); }
+.transport-status { margin-top: 8px; padding: 10px 12px; border: 1px solid #64748b; border-radius: 8px; background: #1e293b; color: #e2e8f0; font-size: 13px; line-height: 1.4; }
+.transport-status[data-kind="http"] { border-color: #fbbf24; background: #422006; color: #fef3c7; }
+.transport-status[data-kind="https"] { border-color: #4ade80; background: #052e16; color: #dcfce7; }
 .login-error { color: #fca5a5; font-size: 13px; margin-top: 12px; min-height: 18px; text-align: center; }
 
 /* ===== Каркас приложения ===== */
@@ -397,3 +400,7 @@ button { font-family: inherit; cursor: pointer; }
 .sftp-perm-grid input[type=checkbox] { width: auto; margin: 0; }
 .sftp-perm-grid label { margin: 0; white-space: nowrap; }
 .sftp-properties-dialog #sftpPropOctal { width: 90px; }
+
+/* Общий пароль карточки: доступ не ограничен отдельными сотрудниками. */
+.chip.shared-secret { background: #422006; border: 1px solid #fbbf24; color: #fef3c7; }
+.shared-secret-warning { margin-top: 8px; padding: 10px 12px; border: 1px solid #fbbf24; border-radius: 8px; background: #422006; color: #fef3c7; font-size: 13px; line-height: 1.45; }

@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 class Element {
-  constructor() { this.style = {}; this.events = {}; this.value = ''; this.textContent = ''; this.innerHTML = ''; this.disabled = false; }
+  constructor() { this.style = {}; this.events = {}; this.value = ''; this.textContent = ''; this.innerHTML = ''; this.disabled = false; this.dataset = {}; }
   addEventListener(type, fn) { this.events[type] = fn; }
   reset() { for (const id of ['requiredCurrent', 'requiredNew', 'requiredConfirm']) elements[id].value = ''; }
   focus() {}
@@ -27,7 +27,7 @@ test('server admin panel forces password change before loading dashboard', async
     return { ok: true, status: 200, json: async () => result };
   };
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const ctx = vm.createContext({ document, sessionStorage, fetch, setTimeout() {}, console });
+  const ctx = vm.createContext({ document, window: { location: { protocol: 'https:' } }, sessionStorage, fetch, setTimeout() {}, console });
   vm.runInContext(script, ctx);
   elements.lUser.value = 'admin'; elements.lPass.value = 'admin123';
   await vm.runInContext('login()', ctx); await new Promise(setImmediate);

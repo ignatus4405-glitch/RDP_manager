@@ -88,6 +88,24 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.equal(headers.headers.get('strict-transport-security'), null);
   assert.equal(headers.headers.get('x-powered-by'), null);
 
+  // Body-parser client errors must not leak submitted credentials into responses or logs.
+  const secretMarker = 'sensitive-test-password-9d40f';
+  const malformed = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: `{"password":"${secretMarker}"` });
+  assert.equal(malformed.status, 400);
+  const malformedBody = await malformed.json();
+  assert.equal(malformedBody.code, 'INVALID_JSON');
+  assert.ok(!JSON.stringify(malformedBody).includes(secretMarker));
+  const oversized = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: 'a'.repeat(2 * 1024 * 1024) }) });
+  assert.equal(oversized.status, 413); assert.equal((await oversized.json()).code, 'BODY_TOO_LARGE');
+  const unsupported = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'br' }, body: '{}' });
+  assert.equal(unsupported.status, 415); assert.equal((await unsupported.json()).code, 'UNSUPPORTED_ENCODING');
+  const corruptGzip = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }, body: secretMarker });
+  assert.equal(corruptGzip.status, 400); assert.equal((await corruptGzip.json()).code, 'INVALID_ENCODING');
+  const unsupportedCharset = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json; charset=iso-8859-1' }, body: '{}' });
+  assert.equal(unsupportedCharset.status, 415); assert.equal((await unsupportedCharset.json()).code, 'UNSUPPORTED_CHARSET');
+  assert.equal((await get('/api/health')).status, 200);
+  assert.ok(!childLog.includes(secretMarker), 'malformed JSON must not be logged');
+
   // Concurrent scrypt checks must not block the server event loop.
   const logins = Array.from({ length: 20 }, (_, i) => post('/api/login', { username: 'absent' + i, password: 'wrong' }));
   const start = Date.now();
@@ -198,6 +216,25 @@ test('server smoke: health → login → CRUD → защита доступа', 
   const searchDoc = await get('/api/documents?search=' + encodeURIComponent('пРИВЕТ'), token);
   assert.ok((await searchDoc.json()).documents.some((d) => d.title === 'Инструкция'));
   assert.equal(doc.status, 201);
+  const docId = (await doc.json()).document.id;
+  const boundary = 'я'.repeat(512 * 1024); // Exactly 1 MiB in UTF-8.
+  const atLimit = await post('/api/documents', { title: 'На границе', content: boundary }, token);
+  assert.equal(atLimit.status, 201);
+  const tooLarge = await post('/api/documents', { title: 'Слишком большой', content: boundary + 'я' }, token);
+  assert.equal(tooLarge.status, 413); assert.equal((await tooLarge.json()).code, 'DOCUMENT_TOO_LARGE');
+  const putDoc = (id, body) => fetch(base + '/api/documents/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const blockedEdit = await putDoc(docId, { content: boundary + 'я' });
+  assert.equal(blockedEdit.status, 413);
+  assert.equal((await (await get('/api/documents/' + docId, token)).json()).document.content, '# Привет');
+  // Simulate a document saved by an earlier version, before the new limit.
+  const legacyDb = new DatabaseSync(path.join(dataDir, 'rdp-manager.db'));
+  const legacyContent = boundary + 'яя';
+  legacyDb.prepare('UPDATE documents SET content = ? WHERE id = ?').run(legacyContent, docId); legacyDb.close();
+  assert.equal((await putDoc(docId, { title: 'Переименовано' })).status, 200);
+  assert.equal((await putDoc(docId, { content: legacyContent })).status, 200);
+  assert.equal((await putDoc(docId, { content: legacyContent + 'я' })).status, 413);
+  assert.equal((await putDoc(docId, { content: legacyContent.slice(0, -1) })).status, 200);
+  assert.equal((await (await get('/api/documents/' + docId, token)).json()).document.content, legacyContent.slice(0, -1));
 
   // 5. Создание сотрудника и проверка прав
   const emp = await post('/api/users', { username: 'sotrudnik', password: 'secret1', role: 'employee', full_name: 'Тест' }, token);

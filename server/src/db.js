@@ -8,6 +8,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { APP_HOME } = require('./paths');
+const { createTokenSecretProvider } = require('./token-secret');
 
 const DATA_DIR = process.env.RDP_MANAGER_DATA
   ? path.resolve(process.env.RDP_MANAGER_DATA)
@@ -131,14 +132,7 @@ function verifyPassword(password, stored) {
 }
 
 /* ---------- Секрет для подписи токенов ---------- */
-function getTokenSecret() {
-  if (process.env.RDP_MANAGER_SECRET) return process.env.RDP_MANAGER_SECRET;
-  const keyPath = path.join(DATA_DIR, 'secret.key');
-  if (fs.existsSync(keyPath)) return fs.readFileSync(keyPath, 'utf8').trim();
-  const secret = crypto.randomBytes(48).toString('hex');
-  fs.writeFileSync(keyPath, secret, { mode: 0o600 });
-  return secret;
-}
+const getTokenSecret = createTokenSecretProvider({ dataDir: DATA_DIR });
 
 /* ---------- Первичное наполнение: учётная запись администратора ---------- */
 function seedDefaultAdmin() {
@@ -149,7 +143,8 @@ function seedDefaultAdmin() {
     `INSERT INTO users (username, full_name, password_hash, role, must_change_password)
      VALUES (?, ?, ?, 'admin', 1)`
   ).run('admin', 'Администратор', hashPassword(password));
-  return { username: 'admin', password };
+  // Never retain the initial password in exported application state.
+  return { username: 'admin', usesDefaultPassword: password === 'admin123' };
 }
 
 const seededAdmin = seedDefaultAdmin();
