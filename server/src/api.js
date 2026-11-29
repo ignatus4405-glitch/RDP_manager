@@ -6,8 +6,21 @@
  */
 const express = require('express');
 const { db, DATA_DIR } = require('./db');
-const { createPasswordHasher, DUMMY } = require('./password-hasher');
-const passwords = createPasswordHasher();
+const { passwords, DUMMY } = require('./password-hasher');
+const { passwordPolicyError } = require('./password-policy');
+const authEvents = require('./auth-events');
+const { loginAlerts } = require('./login-alerts');
+const { createLoginJournal } = require('./login-journal');
+const loginJournal = createLoginJournal(db);
+let journalWriteFailed = false;
+try { loginJournal.cleanup(); } catch { console.error('[auth] Не удалось очистить журнал попыток входа.'); }
+const journalCleanupTimer = setInterval(() => { try { loginJournal.cleanup(); } catch { console.error('[auth] Не удалось очистить журнал попыток входа.'); } }, 60 * 60 * 1000);
+journalCleanupTimer.unref();
+function recordLoginFailure(kind, username, ip) {
+  loginAlerts.record(kind, { username, ip });
+  try { loginJournal.record(kind, { username, ip }); }
+  catch { journalWriteFailed = true; console.error('[auth] Не удалось записать журнал попыток входа.'); }
+}
 const { rdpTickets } = require('./rdp-tickets');
 const { createLoginLimiter } = require('./login-limiter');
 const loginLimiter = createLoginLimiter();
@@ -56,7 +69,7 @@ router.post('/login', asyncRoute(async (req, res) => {
   if (!username || !password || password.length > 1024) return res.status(400).json({ error: 'Укажите логин и пароль (не более 1024 символов)' });
 
   const finish = loginLimiter.reserve(req.socket.remoteAddress || 'unknown', username);
-  if (!finish) { res.set('Retry-After', '60'); return res.status(429).json({ error: 'Слишком много попыток входа. Повторите позже.' }); }
+  if (!finish) { recordLoginFailure('blocked', username, req.socket.remoteAddress); console.warn('[auth] Попытка входа отклонена ограничителем.'); res.set('Retry-After', '60'); return res.status(429).json({ error: 'Слишком много попыток входа. Повторите позже.' }); }
   let success = null;
   try {
     const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
@@ -64,6 +77,8 @@ router.post('/login', asyncRoute(async (req, res) => {
     const current = user && db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
     if (!valid || !current || current.disabled || current.password_hash !== user.password_hash || current.token_version !== user.token_version) {
       success = false;
+      recordLoginFailure('failed', username, req.socket.remoteAddress);
+      console.warn('[auth] Неудачная попытка входа.');
       return res.status(401).json({ error: 'Неверный логин или пароль' });
     }
     const token = signToken({ sub: current.id, username: current.username, role: current.role, ver: current.token_version });
@@ -71,6 +86,30 @@ router.post('/login', asyncRoute(async (req, res) => {
     return res.json({ token, user: publicUser(current) });
   } finally { finish(success); }
 }));
+
+// Only administrators receive bounded recent login attempts; the store is per process.
+router.get('/security/login-alerts', requireAuth, requireAdmin, (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(loginAlerts.snapshot());
+});
+
+// The journal contains sensitive entered usernames and peer addresses.
+router.get('/security/login-journal', requireAuth, requireAdmin, (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const before = _req.query.before;
+  if (before !== undefined && (typeof before !== 'string' || !/^[1-9]\d{0,15}$/.test(before) || !Number.isSafeInteger(Number(before)))) return res.status(400).json({ error: 'Некорректный указатель журнала.' });
+  res.json({ ...loginJournal.list(before === undefined ? undefined : Number(before)), writeFailed: journalWriteFailed });
+});
+
+// Logout revokes all tokens and local RDP sessions for this user. It is
+// available even while an initial password change is required.
+router.post('/auth/logout', requireAuth, (req, res) => {
+  const result = db.prepare("UPDATE users SET token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ?").run(req.user.id, req.user.tokenVersion);
+  if (!result.changes) return res.status(401).json({ error: 'Требуется авторизация' });
+  authEvents.emit('revoked', req.user.id);
+  res.set('Cache-Control', 'no-store');
+  return res.json({ ok: true });
+});
 
 router.get('/me', requireAuth, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
@@ -80,12 +119,14 @@ router.get('/me', requireAuth, (req, res) => {
 
 router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
   const current = String(req.body?.current_password ?? '');
-  const next = String(req.body?.new_password ?? '');
+  const next = req.body?.new_password;
+  if (typeof next !== 'string') return res.status(400).json({ error: 'Укажите новый пароль.' });
   if (current.length > 1024 || next.length > 1024) return res.status(400).json({ error: 'Пароль не должен превышать 1024 символа' });
-  if (next.length < 6) return res.status(400).json({ error: 'Новый пароль должен быть не короче 6 символов' });
   if (next === current) return res.status(400).json({ error: 'Новый пароль должен отличаться от текущего' });
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const policyError = passwordPolicyError(next, user?.username);
+  if (policyError) return res.status(400).json({ error: policyError });
   if (!user || !await passwords.verify(current, user.password_hash)) {
     return res.status(400).json({ error: 'Текущий пароль указан неверно' });
   }
@@ -94,6 +135,7 @@ router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
   const result = db.prepare(`UPDATE users SET password_hash = ?, must_change_password = 0, token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ? AND password_hash = ?`)
     .run(hash, user.id, user.token_version, user.password_hash);
   if (!result.changes) return res.status(409).json({ error: 'Учётная запись изменилась. Повторите попытку.' });
+  authEvents.emit('revoked', user.id);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   res.json({ ok: true, token: signToken({ sub: updated.id, username: updated.username, role: updated.role, ver: updated.token_version }) });
 }));
@@ -108,13 +150,15 @@ router.get('/users', requireAuth, requireAdmin, (req, res) => {
 router.post('/users', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
   const username = clean(req.body?.username, 100);
   const full_name = clean(req.body?.full_name, 200);
-  const password = String(req.body?.password ?? '');
+  const password = req.body?.password;
+  if (typeof password !== 'string') return res.status(400).json({ error: 'Укажите пароль.' });
   const role = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'employee';
 
   if (!/^[a-zA-Z0-9_.@-]{3,100}$/.test(username)) {
     return res.status(400).json({ error: 'Логин: минимум 3 символа, латиница/цифры и _ . @ -' });
   }
-  if (password.length < 6 || password.length > 1024) return res.status(400).json({ error: 'Пароль должен содержать от 6 до 1024 символов' });
+  const policyError = passwordPolicyError(password, username);
+  if (policyError) return res.status(400).json({ error: policyError });
 
   const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
   if (exists) return res.status(409).json({ error: 'Пользователь с таким логином уже существует' });
@@ -147,22 +191,26 @@ router.put('/users/:id', requireAuth, requireAdmin, (req, res) => {
 
   db.prepare(`UPDATE users SET full_name = ?, token_version = token_version + CASE WHEN role != ? OR disabled != ? THEN 1 ELSE 0 END, role = ?, disabled = ?, updated_at = datetime('now') WHERE id = ?`)
     .run(full_name, role, disabled, role, disabled, id);
+  if (user.role !== role || user.disabled !== disabled) authEvents.emit('revoked', id);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   res.json({ user: publicUser(updated) });
 });
 
 router.post('/users/:id/reset-password', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
   const id = Number(req.params.id);
-  const password = String(req.body?.password ?? '');
-  if (password.length < 6 || password.length > 1024) return res.status(400).json({ error: 'Пароль должен содержать от 6 до 1024 символов' });
+  const password = req.body?.password;
+  if (typeof password !== 'string') return res.status(400).json({ error: 'Укажите пароль.' });
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
+  const policyError = passwordPolicyError(password, user.username);
+  if (policyError) return res.status(400).json({ error: policyError });
 
   const hash = await passwords.hash(password);
   if (!currentCaller(req, res, true)) return;
   const result = db.prepare(`UPDATE users SET password_hash = ?, must_change_password = 1, token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ?`)
     .run(hash, id, user.token_version);
   if (!result.changes) return res.status(409).json({ error: 'Учётная запись изменилась. Повторите попытку.' });
+  authEvents.emit('revoked', id);
   res.json({ ok: true });
 }));
 
@@ -172,6 +220,7 @@ router.delete('/users/:id', requireAuth, requireAdmin, (req, res) => {
   const user = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
   if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  authEvents.emit('revoked', id);
   res.json({ ok: true });
 });
 

@@ -24,6 +24,7 @@ const net = require('net');
 const { WebSocketServer } = require('ws');
 const { db } = require('./db');
 const { rdpTickets } = require('./rdp-tickets');
+const authEvents = require('./auth-events');
 
 // ── RDCleanPath ASN.1 DER Constants ──
 const VERSION_1 = 3390; // 3389 + 1
@@ -291,11 +292,11 @@ function extractCertChain(peerCert) {
 
 function setupRelay(ws, tlsSocket, logPrefix) {
   tlsSocket.on('data', (data) => {
-    try { if (ws.readyState === 1) ws.send(data); } catch (err) { console.error(`${logPrefix} TLS→WS:`, err.message); }
+    try { if (ws.readyState === 1) ws.send(data); } catch { console.error(`${logPrefix} ошибка передачи TLS→WS`); }
   });
 
   ws.on('message', (data, isBinary) => {
-    try { if (!tlsSocket.destroyed) tlsSocket.write(isBinary ? data : Buffer.from(data)); } catch (err) { console.error(`${logPrefix} WS→TLS:`, err.message); }
+    try { if (!tlsSocket.destroyed) tlsSocket.write(isBinary ? data : Buffer.from(data)); } catch { console.error(`${logPrefix} ошибка передачи WS→TLS`); }
   });
 
   const cleanup = (source) => {
@@ -305,9 +306,9 @@ function setupRelay(ws, tlsSocket, logPrefix) {
   };
 
   tlsSocket.on('end', () => cleanup('TLS end'));
-  tlsSocket.on('error', (err) => { console.error(`${logPrefix} TLS error:`, err.message); cleanup('TLS error'); });
+  tlsSocket.on('error', () => { console.error(`${logPrefix} ошибка TLS`); cleanup('TLS error'); });
   ws.on('close', () => cleanup('WebSocket close'));
-  ws.on('error', (err) => { console.error(`${logPrefix} WebSocket error:`, err.message); cleanup('WebSocket error'); });
+  ws.on('error', () => { console.error(`${logPrefix} ошибка WebSocket`); cleanup('WebSocket error'); });
 }
 
 function handleConnection(ws) {
@@ -320,7 +321,7 @@ function handleConnection(ws) {
     try {
       const request = parseRDCleanPathRequest(requestData);
       ({ host, port } = parseDestination(request.destination));
-      const logPrefix = `[rdp ${host}:${port}]`;
+      const logPrefix = '[rdp]';
 
       // Allowlist по базе подключений — шлюз не ходит к произвольным хостам
       const currentUser = db.prepare('SELECT disabled, must_change_password, token_version FROM users WHERE id = ?').get(ws.user.id);
@@ -340,11 +341,13 @@ function handleConnection(ws) {
 
       console.log(`${logPrefix} RDCleanPath: установка соединения…`);
       const { x224Response, certChain, tlsSocket } = await performRDPHandshake(host, port, request.x224ConnectionRequest);
+      // The websocket may have closed or been revoked while TLS was pending.
+      if (ws.readyState !== 1) { tlsSocket.destroy(); return; }
       ws.send(buildRDCleanPathResponse(`${host}:${port}`, x224Response, certChain));
       console.log(`${logPrefix} TLS установлен, начинается ретрансляция`);
       setupRelay(ws, tlsSocket, logPrefix);
-    } catch (err) {
-      console.error(`[rdp ${host}:${port}] ошибка шлюза:`, err.message);
+    } catch {
+      console.error('[rdp] ошибка шлюза при установке соединения');
       try { ws.send(buildRDCleanPathError(1, 502)); } catch { /* сокет уже закрыт */ }
       try { ws.close(); } catch { /* уже закрыт */ }
     }
@@ -364,10 +367,25 @@ function parseRdpSessionLimit(value = process.env.RDP_MANAGER_MAX_RDP_SESSIONS) 
   return Number(text);
 }
 
-function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser = parseRdpSessionLimit() } = {}) {
+function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser = parseRdpSessionLimit(), sessionCheckIntervalMs = 5000 } = {}) {
   maxSessionsPerUser = parseRdpSessionLimit(maxSessionsPerUser);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 100 * 1024 * 1024, perMessageDeflate: false });
   const sessionsByUser = new Map();
+  function revokeSessions(userId) {
+    for (const ws of wss.clients) if (ws.user?.id === userId) ws.terminate();
+  }
+  authEvents.on('revoked', revokeSessions);
+  // Changes in other server processes are not visible to the event emitter.
+  const checkSessions = setInterval(() => {
+    for (const ws of wss.clients) {
+      try {
+        const user = db.prepare('SELECT disabled, must_change_password, token_version FROM users WHERE id = ?').get(ws.user.id);
+        if (!user || user.disabled || user.must_change_password || user.token_version !== ws.user.token_version) ws.terminate();
+      } catch { ws.terminate(); } // fail closed if the database cannot be read
+    }
+  }, sessionCheckIntervalMs);
+  checkSessions.unref();
+  wss.once('close', () => { clearInterval(checkSessions); authEvents.off('revoked', revokeSessions); });
 
   server.on('upgrade', (req, socket, head) => {
     let url;
@@ -416,4 +434,5 @@ module.exports = {
   buildRDCleanPathError,
   extractCertChain,
   performRDPHandshake,
+  setupRelay,
 };

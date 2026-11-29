@@ -41,9 +41,10 @@
     <label for="requiredCurrentPassword">Текущий пароль</label>
     <input id="requiredCurrentPassword" type="password" autocomplete="current-password" required />
     <label for="requiredNewPassword">Новый пароль</label>
-    <input id="requiredNewPassword" type="password" autocomplete="new-password" minlength="6" required />
+    <input id="requiredNewPassword" type="password" autocomplete="new-password" minlength="12" required aria-describedby="requiredPasswordHint" />
+    <p id="requiredPasswordHint" class="muted tiny" aria-live="polite"></p>
     <label for="requiredConfirmPassword">Повторите новый пароль</label>
-    <input id="requiredConfirmPassword" type="password" autocomplete="new-password" minlength="6" required />
+    <input id="requiredConfirmPassword" type="password" autocomplete="new-password" minlength="12" required />
     <p id="requiredPasswordError" class="login-error" role="alert"></p>
     <button id="requiredPasswordSubmit" class="btn-primary big" type="submit">Сменить пароль</button>
     <button id="requiredPasswordLogout" class="btn-ghost big" type="button">Выйти</button>
@@ -69,6 +70,7 @@
         <svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zm8 1v5h5"/></svg>
         Документация
       </button>
+      <button class="nav-item admin-only hidden" data-view="journalView">Журнал входов</button>
       <button class="nav-item admin-only hidden" data-view="usersView">
         <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9.5" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         Пользователи
@@ -97,6 +99,7 @@
   <!-- Контент -->
   <main class="content">
 
+    <div id="loginSecurityAlert" class="banner login-security-alert hidden" role="status" aria-live="polite"></div>
     <div id="mustChangeBanner" class="banner hidden">
       ⚠ Вы вошли с паролем по умолчанию / после сброса. Пожалуйста, смените пароль в разделе «Профиль».
     </div>
@@ -168,6 +171,13 @@
       </div>
     </section>
 
+    <section id="journalView" class="view hidden">
+      <div class="view-header"><div><h2>Журнал неудачных входов</h2><p class="muted">До 10 000 записей за 30 дней. Видимый серверу IP может быть адресом прокси.</p></div></div>
+      <button id="journalRefresh" class="btn-ghost">Обновить</button>
+      <button id="journalMore" class="btn-ghost hidden">Показать ещё</button>
+      <pre id="journalContent" class="login-security-alert" role="status">Нажмите «Обновить».</pre>
+    </section>
+
     <!-- ===== Профиль ===== -->
     <section id="profileView" class="view hidden">
       <div class="view-header">
@@ -187,8 +197,9 @@
         <h3>Смена пароля</h3>
         <label for="curPassword">Текущий пароль</label>
         <input id="curPassword" type="password" autocomplete="current-password" />
-        <label for="newPassword">Новый пароль (мин. 6 символов)</label>
-        <input id="newPassword" type="password" autocomplete="new-password" />
+        <label for="newPassword">Новый пароль (мин. 12 символов)</label>
+        <input id="newPassword" type="password" autocomplete="new-password" aria-describedby="newPasswordHint" />
+        <p id="newPasswordHint" class="muted tiny" aria-live="polite"></p>
         <label for="newPassword2">Повторите новый пароль</label>
         <input id="newPassword2" type="password" autocomplete="new-password" />
         <button id="btnChangePassword" class="btn-primary" style="margin-top:14px">Сменить пароль</button>
@@ -373,6 +384,7 @@
 <script src="vendor/ssh/bundle.js"></script>
 <script src="ssh.js"></script>
 <script src="web-app.js"></script>
+<script src="password-strength.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

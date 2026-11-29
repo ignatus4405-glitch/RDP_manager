@@ -13,7 +13,7 @@ old.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEX
 INSERT INTO users (username, password_hash, role) VALUES ('user', 'dummy', 'employee');`);
 old.close();
 const { db } = require('../src/db');
-const { authenticateToken, signToken } = require('../src/auth');
+const { authenticateToken, signToken, verifyToken, tokenTtl } = require('../src/auth');
 
 test('migration, fresh roles and token revocation fail closed', (t) => {
   t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -32,4 +32,24 @@ test('migration, fresh roles and token revocation fail closed', (t) => {
   assert.equal(authenticateToken(fresh).role, 'employee');
   db.prepare('DELETE FROM users WHERE id = 1').run();
   assert.equal(authenticateToken(fresh), null);
+});
+
+
+test('access tokens are capped at one hour, old long-lived tokens are rejected', () => {
+  const crypto = require('node:crypto');
+  assert.equal(tokenTtl('900'), 900); assert.throws(() => tokenTtl('60')); assert.equal(tokenTtl('3600'), 3600);
+  assert.throws(() => tokenTtl('0')); assert.throws(() => tokenTtl('abc'));
+  const oldWarn = console.warn; console.warn = () => {};
+  try { assert.equal(tokenTtl('43200'), 3600); } finally { console.warn = oldWarn; }
+  const now = Math.floor(Date.now() / 1000);
+  const create = payload => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const signature = crypto.createHmac('sha256', process.env.RDP_MANAGER_SECRET).update(`${header}.${body}`).digest('base64url');
+    return `${header}.${body}.${signature}`;
+  };
+  assert.ok(verifyToken(signToken({ sub: 1, ver: 0 })));
+  assert.equal(verifyToken(create({ sub: 1, ver: 0, exp: now + 43200 })), null);
+  assert.equal(verifyToken(create({ sub: 1, ver: 0, iat: now, exp: now + 3601 })), null);
+  assert.equal(verifyToken(create({ sub: 1, ver: 0, iat: now - 3600, exp: now })), null);
 });

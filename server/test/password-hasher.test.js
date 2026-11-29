@@ -27,3 +27,18 @@ test('hashing concurrency and pending work are bounded', async () => {
   release.shift()(); release.shift()(); await Promise.all([two, three]);
   assert.equal(max, 2); assert.equal(active, 0);
 });
+
+test('malformed hashes perform one bounded dummy scrypt and cannot authenticate', async () => {
+  const calls = [];
+  const hasher = createPasswordHasher({ derive: async (password, salt, size, params) => {
+    calls.push({ password, salt: salt.toString('hex'), size, params }); return Buffer.alloc(size);
+  } });
+  for (const stored of ['', 'bad', 'scrypt$999999999$00$00', DUMMY + '$extra']) {
+    assert.equal(await hasher.verify('candidate', stored), false);
+  }
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.equal(call.password, 'candidate'); assert.equal(call.salt, '00'.repeat(16));
+    assert.equal(call.size, 64); assert.deepEqual(call.params, { N: 16384, r: 8, p: 1 });
+  }
+});

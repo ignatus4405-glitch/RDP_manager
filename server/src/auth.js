@@ -5,7 +5,13 @@
 const crypto = require('crypto');
 const { db, getTokenSecret } = require('./db');
 
-const TOKEN_TTL_SECONDS = Number(process.env.RDP_MANAGER_TOKEN_TTL || 12 * 60 * 60); // 12 часов
+function tokenTtl(value = process.env.RDP_MANAGER_TOKEN_TTL) {
+  if (value === undefined || value === '') return 3600;
+  if (!/^\d+$/.test(String(value)) || Number(value) < 900 || !Number.isSafeInteger(Number(value))) throw new Error('RDP_MANAGER_TOKEN_TTL должен быть целым числом не менее 900 секунд.');
+  if (Number(value) > 3600) { console.warn('RDP_MANAGER_TOKEN_TTL ограничен 3600 секундами; заданное большее значение уменьшено.'); return 3600; }
+  return Number(value);
+}
+const TOKEN_TTL_SECONDS = tokenTtl();
 
 function b64url(buf) {
   return Buffer.from(buf).toString('base64url');
@@ -13,7 +19,8 @@ function b64url(buf) {
 
 function signToken(payload) {
   const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const body = b64url(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS }));
+  const iat = Math.floor(Date.now() / 1000);
+  const body = b64url(JSON.stringify({ ...payload, iat, exp: iat + TOKEN_TTL_SECONDS }));
   const signature = crypto.createHmac('sha256', getTokenSecret()).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${signature}`;
 }
@@ -28,7 +35,8 @@ function verifyToken(token) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
+    const now = Math.floor(Date.now() / 1000);
+    if (!Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp) || payload.iat > now || payload.exp <= now || payload.exp <= payload.iat || payload.exp - payload.iat > 3600) return null;
     return payload;
   } catch {
     return null;
@@ -51,7 +59,7 @@ function requireAuth(req, res, next) {
   const user = authenticateToken(token);
   if (!user) return res.status(401).json({ error: 'Требуется авторизация' });
   req.user = user;
-  const allowed = (req.method === 'GET' && req.path === '/me') || (req.method === 'POST' && req.path === '/change-password');
+  const allowed = (req.method === 'GET' && req.path === '/me') || (req.method === 'POST' && ['/change-password', '/auth/logout'].includes(req.path));
   if (user.must_change_password && !allowed) return res.status(403).json({ error: 'Перед продолжением необходимо сменить пароль.', code: 'PASSWORD_CHANGE_REQUIRED' });
   next();
 }
@@ -64,4 +72,4 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { signToken, verifyToken, authenticateToken, requireAuth, requireAdmin, TOKEN_TTL_SECONDS };
+module.exports = { signToken, verifyToken, authenticateToken, requireAuth, requireAdmin, TOKEN_TTL_SECONDS, tokenTtl };

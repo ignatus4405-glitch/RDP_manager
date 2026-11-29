@@ -1,7 +1,18 @@
 'use strict';
-// Do not retain query strings: they may contain tokens, secrets or user input
-// even when the parameter name is unexpected. Escape controls to prevent forged log lines.
+// Only fixed route shapes are logged. Unknown paths, parameter values and all
+// query strings may contain credentials supplied by a client or proxy.
+const fixedRoutes = new Set(['/api/health', '/api/login', '/api/security/login-alerts', '/api/security/login-journal', '/api/auth/logout', '/api/me', '/api/change-password', '/api/users', '/api/rdp/ticket', '/api/connections', '/api/connections/meta', '/api/documents', '/api/stats']);
+const patterns = [
+  [/^\/api\/users\/\d+\/reset-password$/, '/api/users/:id/reset-password'],
+  [/^\/api\/users\/\d+$/, '/api/users/:id'],
+  [/^\/api\/connections\/\d+\/secret$/, '/api/connections/:id/secret'],
+  [/^\/api\/connections\/\d+$/, '/api/connections/:id'],
+  [/^\/api\/documents\/\d+$/, '/api/documents/:id'],
+];
 function safeRequestPath(originalUrl) {
-  return String(originalUrl || '').split('?', 1)[0].replace(/[\x00-\x1f\x7f]/g, '?').slice(0, 2048);
+  const pathname = String(originalUrl || '').split('?', 1)[0];
+  if (fixedRoutes.has(pathname)) return pathname;
+  for (const [pattern, route] of patterns) if (pattern.test(pathname)) return route;
+  return '/api/[other]';
 }
 module.exports = { safeRequestPath };

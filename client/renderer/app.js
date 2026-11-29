@@ -164,6 +164,8 @@ function logout() {
   window.closeEmbeddedWeb?.();
   if (!$('rdpOverlay').classList.contains('hidden')) closeEmbeddedRdp();
   state.token = null; state.user = null;
+  $('loginSecurityAlert').classList.add('hidden');
+  $('journalContent').textContent = ''; $('journalMore').classList.add('hidden'); journalCursor = null; journalRequest++;
   sessionStorage.removeItem('rdp_token');
   $('appView').classList.add('hidden');
   $('requiredPasswordView').classList.add('hidden');
@@ -182,7 +184,7 @@ $('requiredPasswordForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const current = $('requiredCurrentPassword').value, next = $('requiredNewPassword').value;
   const error = $('requiredPasswordError'); error.textContent = '';
-  if (next.length < 6) { error.textContent = 'Новый пароль — минимум 6 символов'; return; }
+  if (Array.from(next).length < 12) { error.textContent = 'Новый пароль — минимум 12 символов'; return; }
   if (next !== $('requiredConfirmPassword').value) { error.textContent = 'Пароли не совпадают'; return; }
   const button = $('requiredPasswordSubmit'); button.disabled = true;
   const activeToken = state.token, activeUser = state.user;
@@ -205,6 +207,7 @@ document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
     document.querySelectorAll('.nav-item[data-view]').forEach((b) => b.classList.toggle('active', b === btn));
     document.querySelectorAll('main .view').forEach((v) => v.classList.toggle('hidden', v.id !== btn.dataset.view));
     if (btn.dataset.view === 'usersView') loadUsers();
+    if (btn.dataset.view === 'journalView') loadLoginJournal();
     if (btn.dataset.view === 'docsView') loadDocuments();
   });
 });
@@ -1467,8 +1470,9 @@ function openAddUserModal() {
     <input id="fNewName" placeholder="Иванов Иван Иванович" />
     <label>Роль</label>
     <select id="fNewRole"><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select>
-    <label>Временный пароль * (мин. 6 символов)</label>
-    <input id="fNewPass" type="password" autocomplete="new-password" />
+    <label>Временный пароль * (мин. 12 символов)</label>
+    <input id="fNewPass" type="password" autocomplete="new-password" aria-describedby="fNewPassHint" />
+    <p id="fNewPassHint" class="muted tiny" aria-live="polite"></p>
   `, [
     { label: 'Отмена', class: 'btn-ghost', onClick: closeModal },
     {
@@ -1481,12 +1485,14 @@ function openAddUserModal() {
       },
     },
   ]);
+  window.passwordStrength.bind($('fNewPass'), $('fNewPassHint'));
 }
 
 function openResetPasswordModal(id, username) {
   openModal(`Сброс пароля — ${username}`, `
-    <label>Новый временный пароль * (мин. 6 символов)</label>
-    <input id="fResetPass" type="password" autocomplete="new-password" />
+    <label>Новый временный пароль * (мин. 12 символов)</label>
+    <input id="fResetPass" type="password" autocomplete="new-password" aria-describedby="fResetPassHint" />
+    <p id="fResetPassHint" class="muted tiny" aria-live="polite"></p>
     <p class="muted" style="margin-top:8px;font-size:12px">Пользователь будет обязан сменить пароль при следующем входе.</p>
   `, [
     { label: 'Отмена', class: 'btn-ghost', onClick: closeModal },
@@ -1500,6 +1506,7 @@ function openResetPasswordModal(id, username) {
       },
     },
   ]);
+  window.passwordStrength.bind($('fResetPass'), $('fResetPassHint'));
 }
 
 $('btnAddUser').addEventListener('click', openAddUserModal);
@@ -1507,7 +1514,7 @@ $('btnAddUser').addEventListener('click', openAddUserModal);
 /* ================= Профиль / смена пароля ================= */
 $('btnChangePassword').addEventListener('click', async () => {
   const cur = $('curPassword').value, next = $('newPassword').value, next2 = $('newPassword2').value;
-  if (next.length < 6) return toast('Новый пароль — минимум 6 символов', true);
+  if (Array.from(next).length < 12) return toast('Новый пароль — минимум 12 символов', true);
   if (next !== next2) return toast('Пароли не совпадают', true);
   try {
     const result = await api('/change-password', { method: 'POST', body: { current_password: cur, new_password: next } });
@@ -1626,3 +1633,68 @@ getCurrentVersion();
     toast('Не удалось связаться с сервером. Войдите снова.', true);
   }
 })();
+
+window.passwordStrength.bind($('requiredNewPassword'), $('requiredPasswordHint'));
+window.passwordStrength.bind($('newPassword'), $('newPasswordHint'));
+
+// Read-only background notification must not call api(): an expired token
+// should not unexpectedly close active remote sessions during a silent poll.
+async function pollLoginSecurityAlerts() {
+  const node = $('loginSecurityAlert');
+  const token = state.token, user = state.user;
+  if (!token || user?.role !== 'admin' || user.must_change_password || $('appView').classList.contains('hidden')) { node.classList.add('hidden'); return; }
+  try {
+    const response = await fetch(state.serverUrl + '/api/security/login-alerts', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('unavailable');
+    const data = await response.json();
+    if (state.token !== token || state.user !== user) return;
+    if (!Number.isSafeInteger(data.failed) || !Number.isSafeInteger(data.blocked) || data.failed < 0 || data.blocked < 0 || data.windowMinutes !== 15) throw new Error('invalid');
+    const summary = `Вход: за последние 15 минут — неудачных попыток: ${data.failed}, отклонено ограничителем: ${data.blocked}. Счётчик этого процесса сервера.`;
+    const events = Array.isArray(data.events) ? data.events.slice(0, 100) : null;
+    const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
+    const lines = events ? events.map(event => {
+      const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
+      const kind = event.kind === 'blocked' ? 'отклонён ограничителем' : 'неудачный вход';
+      return `${time} — ${kind} — логин: ${safe(event.username) || 'не указан'} — IP: ${safe(event.ip) || 'неизвестен'}`;
+    }) : [];
+    node.textContent = summary + (events ? (lines.length ? '\nПоследние попытки (до 100):\n' + lines.join('\n') : '') : '\nДетали попыток недоступны в этой версии сервера.');
+    node.classList.toggle('hidden', data.failed === 0 && data.blocked === 0);
+  } catch {
+    if (state.token !== token || state.user !== user) return;
+    node.textContent = 'Не удалось проверить оповещения о входе; проверьте соединение и авторизацию.';
+    node.classList.remove('hidden');
+  }
+}
+setInterval(pollLoginSecurityAlerts, 30000);
+
+let journalCursor = null, journalRequest = 0;
+async function loadLoginJournal(append = false) {
+  const activeToken = state.token, activeUser = state.user;
+  if (!activeToken || activeUser?.role !== 'admin' || activeUser.must_change_password) return;
+  const request = ++journalRequest;
+  const cursor = append ? journalCursor : null;
+  if (append && !cursor) return;
+  if (!append) { journalCursor = null; $('journalContent').textContent = 'Загрузка…'; $('journalMore').classList.add('hidden'); }
+  try {
+    const response = await fetch(state.serverUrl + '/api/security/login-journal' + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('unavailable');
+    const data = await response.json();
+    if (state.token !== activeToken || state.user !== activeUser || request !== journalRequest) return;
+    if (!Array.isArray(data.events) || data.events.length > 200 || (data.nextCursor !== null && (!Number.isSafeInteger(data.nextCursor) || data.nextCursor <= 0))) throw new Error('invalid');
+    const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
+    const lines = data.events.map(event => {
+      const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
+      return `${time} — ${event.kind === 'blocked' ? 'отклонён ограничителем' : 'неудачный вход'} — логин: ${safe(event.username) || 'не указан'} — IP: ${safe(event.ip) || 'неизвестен'}`;
+    });
+    const warning = data.writeFailed ? 'ВНИМАНИЕ: некоторые записи не удалось сохранить после запуска сервера.\n' : '';
+    $('journalContent').textContent = (append ? $('journalContent').textContent + '\n' : warning) + (lines.join('\n') || (append ? '' : 'Записей нет.'));
+    journalCursor = data.nextCursor;
+    $('journalMore').classList.toggle('hidden', !journalCursor);
+  } catch {
+    if (state.token !== activeToken || state.user !== activeUser || request !== journalRequest) return;
+    $('journalContent').textContent = 'Не удалось загрузить журнал. Проверьте соединение, авторизацию и версию сервера.';
+    journalCursor = null; $('journalMore').classList.add('hidden');
+  }
+}
+$('journalRefresh').addEventListener('click', () => loadLoginJournal());
+$('journalMore').addEventListener('click', () => loadLoginJournal(true));
