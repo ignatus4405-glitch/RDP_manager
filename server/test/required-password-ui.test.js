@@ -27,7 +27,7 @@ test('server admin panel forces password change before loading dashboard', async
     return { ok: true, status: 200, json: async () => result };
   };
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const ctx = vm.createContext({ document, window: { location: { protocol: 'https:' }, passwordStrength: { bind() {} } }, sessionStorage, fetch, setTimeout() {}, setInterval() {}, console });
+  const ctx = vm.createContext({ document, window: { location: { protocol: 'https:' }, passwordStrength: { bind() {} }, initConnectionJournal: () => ({ reset() {} }) }, sessionStorage, fetch, setTimeout() {}, setInterval() {}, console });
   vm.runInContext(script, ctx);
   elements.lUser.value = 'admin'; elements.lPass.value = 'admin123';
   await vm.runInContext('login()', ctx); await new Promise(setImmediate);

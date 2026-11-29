@@ -18,6 +18,32 @@ const state = {
   currentDocId: null,
 };
 
+// Best effort, client-reported lifecycle. Queue updates behind the start request
+// so fast failures/closures cannot overtake it; never block a connection.
+window.connectionAudit = {
+  start(connection) {
+    const token = state.token, server = state.serverUrl, user = state.user;
+    if (!token || !user || !Number.isSafeInteger(connection?.id)) return null;
+    let ended = false, isConnected = false;
+    const send = async (path, body) => {
+      const response = await fetch(server + '/api/connection-journal' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+      if (!response.ok) throw new Error('audit unavailable');
+      return response.json();
+    };
+    let chain = send('/start', { connection_id: connection.id }).then(data => {
+      if (!Number.isSafeInteger(data.id) || data.id < 1) throw new Error('invalid audit response');
+      return data.id;
+    }).catch(() => { if (state.token === token && state.user === user) toast('Не удалось записать подключение в журнал.', true); return null; });
+    function report(event) {
+      if (ended) return;
+      if (event === 'connected') { if (isConnected) return; isConnected = true; }
+      else { if (event === 'failed' && isConnected) event = 'ended'; ended = true; }
+      chain = chain.then(async id => { if (id === null) return null; await send('/' + id + '/event', { event }); return id; }).catch(() => { if (state.token === token && state.user === user) toast('Не удалось обновить журнал подключения.', true); return null; });
+    }
+    return { connected: () => report('connected'), failed: () => report('failed'), ended: () => report('ended'), unknown: () => report('unknown') };
+  },
+};
+
 const TYPE_LABEL = { rdp: 'RDP', anydesk: 'AnyDesk', rustdesk: 'RustDesk', ssh: 'SSH', sftp: 'SFTP', web: 'Веб' };
 
 /* ================= Утилиты ================= */
@@ -164,8 +190,9 @@ function logout() {
   window.closeEmbeddedWeb?.();
   if (!$('rdpOverlay').classList.contains('hidden')) closeEmbeddedRdp();
   state.token = null; state.user = null;
+  connectionJournalUI?.reset();
   $('loginSecurityAlert').classList.add('hidden');
-  $('journalContent').textContent = ''; $('journalMore').classList.add('hidden'); journalCursor = null; journalRequest++;
+  $('journalContent').textContent = ''; $('journalStatus').textContent = ''; $('journalMore').classList.add('hidden'); journalCursor = null; journalRequest++;
   sessionStorage.removeItem('rdp_token');
   $('appView').classList.add('hidden');
   $('requiredPasswordView').classList.add('hidden');
@@ -208,6 +235,7 @@ document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
     document.querySelectorAll('main .view').forEach((v) => v.classList.toggle('hidden', v.id !== btn.dataset.view));
     if (btn.dataset.view === 'usersView') loadUsers();
     if (btn.dataset.view === 'journalView') loadLoginJournal();
+    if (btn.dataset.view === 'connectionJournalView') connectionJournalUI.load();
     if (btn.dataset.view === 'docsView') loadDocuments();
   });
 });
@@ -528,6 +556,7 @@ $('rdpForget').addEventListener('click', async () => {
 });
 
 function teardownRdpSession() {
+  rdpSession.audit?.ended(); rdpSession.audit = null;
   rdpLayoutFocusToken++;
   window.rdpManager?.rdpLayoutFocus?.(false, rdpLayoutFocusToken);
   releaseRdpKeys();
@@ -905,6 +934,7 @@ async function startEmbeddedRdp() {
     return;
   }
 
+  rdpSession.audit = window.connectionAudit.start(conn);
   const attempt = ++rdpConnectionAttempt;
   const isCurrentAttempt = () => attempt === rdpConnectionAttempt;
   const connectBtn = $('rdpConnectBtn');
@@ -915,6 +945,7 @@ async function startEmbeddedRdp() {
   const preflightProblem = await rdpPreflight();
   if (!isCurrentAttempt()) return;
   if (preflightProblem) {
+    rdpSession.audit?.failed(); rdpSession.audit = null;
     formError.textContent = preflightProblem;
     setRdpStatus('Сервер слишком старый', 'error');
     connectBtn.disabled = false;
@@ -1031,6 +1062,7 @@ async function startEmbeddedRdp() {
     const session = await builder.connect();
     if (!isCurrentAttempt()) { try { session.shutdown(); } catch { /* already closed */ } return; }
     rdpSession.session = session;
+    rdpSession.audit?.connected();
     if (localScope) {
       const save = rememberCredentials ? window.rdpManager.localCredentials.put(localScope, localValue) : window.rdpManager.localCredentials.remove(localScope);
       void save.catch((error) => toast(`Не удалось сохранить локальные данные: ${error.message}`, true));
@@ -1070,6 +1102,7 @@ async function startEmbeddedRdp() {
     });
   } catch (err) {
     if (!isCurrentAttempt()) return;
+    rdpSession.audit?.failed(); rdpSession.audit = null;
     teardownRdpSession();
     showRdpForm(true);
     formError.textContent = rdpErrorText(err);
@@ -1117,8 +1150,9 @@ $('rdpExternalBtn').addEventListener('click', () => {
     let username;
     try { username = window.rdpCredentials($('rdpUsername').value, $('rdpDomain').value).qualifiedUsername; }
     catch (error) { toast(error.message, true); return; }
+    const audit = window.connectionAudit.start(conn);
     window.rdpManager.launch({ type: 'rdp', name: conn.name, address: conn.address, port: conn.port, username })
-      .then((r) => toast(r.message, !r.ok));
+      .then((r) => { if (r.ok) audit?.unknown(); else audit?.failed(); toast(r.message, !r.ok); }).catch(() => { audit?.failed(); toast('Не удалось запустить подключение.', true); });
   } else {
     toast('Внешний запуск доступен в десктоп-приложении', true);
   }
@@ -1152,15 +1186,16 @@ async function launchConnection(conn, btn) {
   }
   if (window.rdpManager?.launch) {
     btn.disabled = true;
-    const result = await window.rdpManager.launch({ type: conn.type, name: conn.name, address: conn.address, port: conn.port, username: conn.username });
-    btn.disabled = false;
-    toast(result.message, !result.ok);
+    const audit = window.connectionAudit.start(conn);
+    try { const result = await window.rdpManager.launch({ type: conn.type, name: conn.name, address: conn.address, port: conn.port, username: conn.username });
+      if (result.ok) audit?.unknown(); else audit?.failed(); toast(result.message, !result.ok);
+    } catch { audit?.failed(); toast('Не удалось запустить подключение.', true); } finally { btn.disabled = false; }
     return;
   }
   // Режим браузера: AnyDesk/RustDesk открываются по protocol handler
   const id = String(conn.address || '').replace(/\s+/g, '');
-  if (conn.type === 'anydesk') { window.location.href = 'anydesk:' + id; toast('Передаю AnyDesk системному обработчику…'); }
-  else if (conn.type === 'rustdesk') { window.location.href = 'rustdesk://' + id; toast('Передаю RustDesk системному обработчику…'); }
+  if (conn.type === 'anydesk') { window.connectionAudit.start(conn)?.unknown(); window.location.href = 'anydesk:' + id; toast('Передаю AnyDesk системному обработчику…'); }
+  else if (conn.type === 'rustdesk') { window.connectionAudit.start(conn)?.unknown(); window.location.href = 'rustdesk://' + id; toast('Передаю RustDesk системному обработчику…'); }
   else toast(`Неизвестный тип подключения: ${conn.type}`, true);
 }
 
@@ -1674,27 +1709,35 @@ async function loadLoginJournal(append = false) {
   const request = ++journalRequest;
   const cursor = append ? journalCursor : null;
   if (append && !cursor) return;
-  if (!append) { journalCursor = null; $('journalContent').textContent = 'Загрузка…'; $('journalMore').classList.add('hidden'); }
+  if (!append) { journalCursor = null; $('journalContent').textContent = ''; $('journalStatus').textContent = 'Загрузка…'; $('journalMore').classList.add('hidden'); }
   try {
-    const response = await fetch(state.serverUrl + '/api/security/login-journal' + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+    const response = await fetch(state.serverUrl + '/api/security/login-journal?includeSuccess=1' + (cursor ? '&before=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
     if (!response.ok) throw new Error('unavailable');
     const data = await response.json();
     if (state.token !== activeToken || state.user !== activeUser || request !== journalRequest) return;
     if (!Array.isArray(data.events) || data.events.length > 200 || (data.nextCursor !== null && (!Number.isSafeInteger(data.nextCursor) || data.nextCursor <= 0))) throw new Error('invalid');
     const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
-    const lines = data.events.map(event => {
+    const rows = document.createDocumentFragment();
+    for (const event of data.events) {
       const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
-      return `${time} — ${event.kind === 'blocked' ? 'отклонён ограничителем' : 'неудачный вход'} — логин: ${safe(event.username) || 'не указан'} — IP: ${safe(event.ip) || 'неизвестен'}`;
-    });
-    const warning = data.writeFailed ? 'ВНИМАНИЕ: некоторые записи не удалось сохранить после запуска сервера.\n' : '';
-    $('journalContent').textContent = (append ? $('journalContent').textContent + '\n' : warning) + (lines.join('\n') || (append ? '' : 'Записей нет.'));
+      const kind = ({ success: 'Успешный вход', failed: 'Неудачный вход', blocked: 'Отклонён ограничителем' })[event.kind] || 'Неизвестно';
+      const row = document.createElement('tr');
+      for (const value of [time, kind, safe(event.username) || 'не указан', safe(event.ip) || 'неизвестен']) {
+        const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
+      }
+      rows.appendChild(row);
+    }
+    $('journalContent').appendChild(rows);
+    $('journalStatus').textContent = data.writeFailed ? 'ВНИМАНИЕ: некоторые записи не удалось сохранить после запуска сервера.' : (data.supportsSuccess !== true ? 'Сервер старой версии: успешные входы не сохраняются. Обновите сервер.' : (!append && !data.events.length ? 'Записей нет.' : ''));
     journalCursor = data.nextCursor;
     $('journalMore').classList.toggle('hidden', !journalCursor);
   } catch {
     if (state.token !== activeToken || state.user !== activeUser || request !== journalRequest) return;
-    $('journalContent').textContent = 'Не удалось загрузить журнал. Проверьте соединение, авторизацию и версию сервера.';
+    $('journalStatus').textContent = 'Не удалось загрузить журнал. Проверьте соединение, авторизацию и версию сервера.';
     journalCursor = null; $('journalMore').classList.add('hidden');
   }
 }
 $('journalRefresh').addEventListener('click', () => loadLoginJournal());
 $('journalMore').addEventListener('click', () => loadLoginJournal(true));
+
+const connectionJournalUI = window.initConnectionJournal({ baseUrl: () => state.serverUrl, session: () => ({ token: state.token, user: state.user }), isVisible: () => !$('appView').classList.contains('hidden') && !$('connectionJournalView').classList.contains('hidden') });

@@ -18,7 +18,7 @@ function setup(protocol = 'file:', credentials = null) {
     }
     return elements.get(id);
   }
-  const store = new Map(); const sessions = [];
+  const store = new Map(); const sessions = []; const auditEvents = [];
   class Session {
     constructor(options) { this.options = options; this.handlers = {}; this.canControl = true; this.permission = { clipboard: true }; this.peer = { displays: [], currentDisplay: 0 }; sessions.push(this); }
     sendClipboard(text) { this.sent = text; }
@@ -30,13 +30,13 @@ function setup(protocol = 'file:', credentials = null) {
     submitTwoFactor(code) { this.code = code; }
   }
   class Viewer { constructor() { this.handlers = {}; } on(n, f) { this.handlers[n] = f; } destroy() { this.destroyed = true; } }
-  const window = { location: { protocol }, RustDeskWeb: { Session, Viewer }, RustDeskConfig: { directRustDeskConfig, directRelayUrl }, createRustDeskClipboardSync, rdpManager: { writeClipboard: async () => {}, fileTransfer: { readTextOnly: async () => null } } };
+  const window = { connectionAudit: { start() { auditEvents.push('start'); return { connected() { auditEvents.push('connected'); }, ended() { auditEvents.push('ended'); }, failed() { auditEvents.push('failed'); } }; } }, location: { protocol }, RustDeskWeb: { Session, Viewer }, RustDeskConfig: { directRustDeskConfig, directRelayUrl }, createRustDeskClipboardSync, rdpManager: { writeClipboard: async () => {}, fileTransfer: { readTextOnly: async () => null } } };
   if (credentials) { window.personalCredentialScope = () => ({ id: 1 }); window.rdpManager.localCredentials = credentials; }
   const context = { window, document: { getElementById: element, createElement: () => ({}) }, localStorage: { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, v) }, VideoDecoder: function () {}, EncodedVideoChunk: function () {}, console };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../renderer/rustdesk.js'), 'utf8'), context);
   window.openEmbeddedRustDesk({ address: '123 456', name: 'test', rustdesk_server: '37.17.55.196', rustdesk_key: Buffer.alloc(32, 42).toString('base64') });
-  return { element, sessions, store, window };
+  return { element, sessions, store, window, auditEvents };
 }
 
 test('desktop launches a verified direct RustDesk attempt without saving the password', async () => {
@@ -57,7 +57,7 @@ test('desktop launches a verified direct RustDesk attempt without saving the pas
   session.handlers.connected({});
   assert.equal(h.element('rustdeskStatus').textContent, 'Подключено');
   h.window.closeEmbeddedRustDesk();
-  assert.equal(session.closed, true);
+  assert.equal(session.closed, true); assert.deepEqual(h.auditEvents, ['start', 'connected', 'ended']);
   session.handlers.connected({});
   assert.equal(h.element('rustdeskStatus').textContent, 'Отключено');
 });

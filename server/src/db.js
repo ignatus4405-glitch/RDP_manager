@@ -36,14 +36,29 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE TABLE IF NOT EXISTS login_failure_journal (
+CREATE TABLE IF NOT EXISTS login_journal (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   occurred_at INTEGER NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('failed', 'blocked')),
+  kind TEXT NOT NULL CHECK (kind IN ('success', 'failed', 'blocked')),
   username TEXT NOT NULL,
   ip TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_login_failure_journal_time ON login_failure_journal(occurred_at);
+CREATE INDEX IF NOT EXISTS idx_login_journal_time ON login_journal(occurred_at);
+
+CREATE TABLE IF NOT EXISTS connection_session_journal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  token_version INTEGER NOT NULL,
+  username TEXT NOT NULL,
+  connection_id INTEGER NOT NULL,
+  connection_name TEXT NOT NULL,
+  connection_type TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  connected_at INTEGER,
+  ended_at INTEGER,
+  outcome TEXT NOT NULL CHECK (outcome IN ('pending', 'connected', 'failed', 'unknown'))
+);
+CREATE INDEX IF NOT EXISTS idx_connection_session_journal_time ON connection_session_journal(started_at);
 
 CREATE TABLE IF NOT EXISTS connections (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,6 +95,18 @@ CREATE TABLE IF NOT EXISTS documents (
 );
 CREATE INDEX IF NOT EXISTS idx_documents_category ON documents(category);
 `);
+
+// Migrate the v1.4.31 failure-only journal atomically, including IDs so
+// existing pagination remains stable. Multiple starting processes serialize.
+db.exec('BEGIN IMMEDIATE');
+try {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'login_failure_journal'").get()) {
+    db.exec(`INSERT INTO login_journal (id, occurred_at, kind, username, ip)
+      SELECT id, occurred_at, kind, username, ip FROM login_failure_journal;
+      DROP TABLE login_failure_journal;`);
+  }
+  db.exec('COMMIT');
+} catch (error) { db.exec('ROLLBACK'); throw error; }
 
 // Existing tokens without a version are rejected after this migration.
 const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map((column) => column.name));
