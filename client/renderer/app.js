@@ -84,7 +84,44 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal
 /* ================= Вход / выход ================= */
 $('serverUrl').value = state.serverUrl;
 
+function updateServerTransportStatus() {
+  const status = $('serverTransportStatus');
+  let protocol = '';
+  try { protocol = new URL($('serverUrl').value.trim()).protocol; } catch { /* адрес ещё не введён */ }
+  if (protocol === 'http:') {
+    status.dataset.kind = 'http';
+    status.textContent = 'HTTP: соединение не шифруется. Логин, пароль и данные могут быть перехвачены. По возможности используйте HTTPS.';
+  } else if (protocol === 'https:') {
+    status.dataset.kind = 'https';
+    status.textContent = 'HTTPS: в адресе указан защищённый протокол. Проверьте адрес и доверие к сертификату сервера.';
+  } else {
+    status.dataset.kind = 'unknown';
+    status.textContent = 'Укажите полный адрес сервера, начиная с http:// или https://.';
+  }
+}
+$('serverUrl').addEventListener('input', updateServerTransportStatus);
+$('serverUrl').addEventListener('change', updateServerTransportStatus);
+updateServerTransportStatus();
+
+// This checks reachability and the advertised API, not the server's identity.
+// TLS certificate validation remains the responsibility of the runtime.
+async function checkServerBeforeLogin(serverUrl) {
+  try {
+    const response = await fetch(serverUrl + '/api/health', {
+      method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error('unexpected status');
+    const data = await response.json();
+    if (data?.ok !== true || data?.service !== 'rdp-manager-server') throw new Error('unexpected server');
+  } catch {
+    throw new Error('Не удалось проверить сервер до входа. Проверьте адрес, сеть, сертификат HTTPS и доступность /api/health.');
+  }
+}
+let loginInProgress = false;
+
 async function doLogin() {
+  if (loginInProgress) return;
+  updateServerTransportStatus();
   const serverUrl = $('serverUrl').value.trim().replace(/\/+$/, '');
   const username = $('loginUsername').value.trim();
   const password = $('loginPassword').value;
@@ -96,11 +133,14 @@ async function doLogin() {
   localStorage.setItem('rdp_server_url', serverUrl);
 
   const btn = $('btnLogin');
-  btn.disabled = true; btn.textContent = 'Подключаемся…';
+  loginInProgress = true;
+  btn.disabled = true; btn.textContent = 'Проверяем сервер…';
   try {
+    await checkServerBeforeLogin(serverUrl);
+    btn.textContent = 'Подключаемся…';
     // Без токена в заголовке — это логин
     const res = await fetch(serverUrl + '/api/login', {
-      method: 'POST',
+      method: 'POST', credentials: 'omit', redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     });
@@ -113,6 +153,7 @@ async function doLogin() {
   } catch (err) {
     $('loginError').textContent = err.message.includes('fetch') ? 'Не удалось связаться с сервером. Проверьте адрес и сеть.' : err.message;
   } finally {
+    loginInProgress = false;
     btn.disabled = false; btn.textContent = 'Войти';
   }
 }
@@ -187,6 +228,27 @@ document.addEventListener('keydown', handleConnectionSearchShortcut);
 function applyRoleVisibility() {
   document.querySelectorAll('.admin-only').forEach((el) => el.classList.toggle('hidden', !isAdmin()));
 }
+
+// Команды менеджера не должны перехватывать клавиатуру удалённых сессий.
+function handleConnectionCommandShortcut(event) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey || event.metaKey) return;
+  const create = event.ctrlKey && event.code === 'KeyN';
+  const refresh = !event.ctrlKey && event.key === 'F5';
+  if (!create && !refresh) return;
+  if ($('appView').classList.contains('hidden') || !$('loginView').classList.contains('hidden') || !$('requiredPasswordView').classList.contains('hidden')) return;
+  if (['modalBackdrop', 'rdpOverlay', 'rustdeskOverlay', 'sshOverlay', 'webOverlay'].some((id) => !$(id).classList.contains('hidden')) || document.querySelector('dialog[open]')) return;
+  const target = event.target;
+  if (target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+  if (create) {
+    if (!isAdmin()) return;
+    event.preventDefault();
+    openConnectionModal(null);
+  } else if (!$('connectionsView').classList.contains('hidden')) {
+    event.preventDefault();
+    void loadConnections();
+  }
+}
+document.addEventListener('keydown', handleConnectionCommandShortcut);
 
 async function enterApp() {
   $('loginView').classList.add('hidden');
@@ -276,6 +338,7 @@ function renderConnections() {
         <span class="chip cat">${esc(c.category)}</span>
         ${c.tags ? c.tags.split(',').map((t) => t.trim()).filter(Boolean).map((t) => `<span class="chip">${esc(t)}</span>`).join('') : ''}
         ${c.username ? `<span class="chip" title="Имя пользователя">👤 ${esc(c.username)}</span>` : ''}
+        ${c.has_secret ? '<span class="chip shared-secret" title="Серверный пароль могут получить все активные пользователи после смены начального пароля">Общий пароль</span>' : ''}
       </div>
       <div class="card-actions">
         <button class="btn-primary" data-action="launch">Подключить →</button>
@@ -1180,9 +1243,10 @@ function openConnectionModal(conn) {
     </div>
     <div id="fSecretWrap" class="hidden">
       <label for="fPassword">Пароль подключения (необязательно)</label>
-      <input id="fPassword" type="password" value="" placeholder="${c.has_secret ? 'Оставьте пустым, чтобы сохранить прежний' : 'Не сохраняется, если пусто'}" autocomplete="new-password" />
+      <input id="fPassword" type="password" value="" placeholder="${c.has_secret ? 'Оставьте пустым, чтобы сохранить прежний' : 'Не сохраняется, если пусто'}" autocomplete="new-password" aria-describedby="fSharedSecretWarning" />
       ${c.has_secret ? '<label><input id="fClearPassword" type="checkbox" /> Удалить сохранённый пароль</label>' : ''}
-      <p class="muted tiny">Сохранение и получение пароля доступны только по HTTPS или непосредственно с этого компьютера. Доступен всем активным сотрудникам.</p>
+      <div id="fSharedSecretWarning" class="shared-secret-warning"><strong>Общий серверный пароль.</strong> Все активные пользователи после смены начального пароля могут получить его, в том числе через API. Не сохраняйте здесь личный пароль. Это не локальные личные данные RDP/RustDesk.</div>
+      <p class="muted tiny">Сохранение и получение общего пароля доступны только по HTTPS или непосредственно с этого компьютера.</p>
     </div>
     <label>Описание</label>
     <input id="fDescription" value="${esc(c.description)}" placeholder="Краткое пояснение для коллег" />

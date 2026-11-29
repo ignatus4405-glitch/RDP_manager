@@ -179,6 +179,7 @@ function createServerManagerTray() {
     { label: 'Проверить обновления', click: async () => {
       try {
         const result = await checkServerManagerUpdates();
+        sendServerManagerUpdate(result);
         notifyServerManager('RDP Manager Server', result.available ? `Доступна версия ${result.latest}` : `Установлена последняя версия ${result.current}`);
       } catch (error) { notifyServerManager('Проверка обновлений', error.message); }
     } },
@@ -244,14 +245,13 @@ async function openServerPanel() {
 }
 
 function getManagedServerVersion() {
-  if (app.isPackaged) {
-    try {
-      const versionFile = path.join(path.dirname(process.execPath), 'server', 'server-version.txt');
-      const version = fs.readFileSync(versionFile, 'utf8').trim();
-      if (/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) return version;
-    } catch { /* Client-only installations and development builds use the app version. */ }
-  }
-  return app.getVersion();
+  try {
+    const version = app.isPackaged
+      ? fs.readFileSync(path.join(path.dirname(process.execPath), 'server', 'server-version.txt'), 'utf8').trim()
+      : JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'server', 'package.json'), 'utf8')).version;
+    if (/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) return version;
+  } catch { /* Missing server component, unreadable file or invalid development package. */ }
+  throw new Error('Не удалось определить версию серверного компонента. Проверьте его установку и файл server-version.txt.');
 }
 
 async function checkServerManagerUpdates() {

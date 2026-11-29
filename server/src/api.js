@@ -19,6 +19,7 @@ const router = express.Router();
 
 const VALID_TYPES = ['rdp', 'anydesk', 'rustdesk', 'ssh', 'sftp', 'web'];
 const VALID_ROLES = ['admin', 'employee'];
+const MAX_DOCUMENT_CONTENT_BYTES = 1024 * 1024;
 const clean = (v, max = 500) => String(v ?? '').trim().slice(0, max);
 const likeEscape = (s) => String(s).replace(/[\\%_]/g, (m) => '\\' + m);
 
@@ -379,9 +380,11 @@ router.get('/documents/:id', requireAuth, (req, res) => {
 router.post('/documents', requireAuth, requireAdmin, (req, res) => {
   const title = clean(req.body?.title, 300);
   if (!title) return res.status(400).json({ error: 'Укажите заголовок' });
+  const content = String(req.body?.content ?? '');
+  if (Buffer.byteLength(content, 'utf8') > MAX_DOCUMENT_CONTENT_BYTES) return res.status(413).json({ error: 'Содержимое документа превышает 1 МиБ в UTF-8.', code: 'DOCUMENT_TOO_LARGE' });
   const info = db.prepare(
     `INSERT INTO documents (title, category, content, created_by) VALUES (?, ?, ?, ?)`
-  ).run(title, clean(req.body?.category, 100) || 'Общая', String(req.body?.content ?? ''), req.user.id);
+  ).run(title, clean(req.body?.category, 100) || 'Общая', content, req.user.id);
   const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(info.lastInsertRowid);
   res.status(201).json({ document: doc });
 });
@@ -392,12 +395,16 @@ router.put('/documents/:id', requireAuth, requireAdmin, (req, res) => {
   if (!doc) return res.status(404).json({ error: 'Документ не найден' });
   const title = req.body?.title !== undefined ? clean(req.body.title, 300) : doc.title;
   if (!title) return res.status(400).json({ error: 'Заголовок не может быть пустым' });
+  const content = req.body?.content !== undefined ? String(req.body.content) : doc.content;
+  // Existing oversized documents may be saved unchanged or reduced, never grown.
+  const bytes = Buffer.byteLength(content, 'utf8');
+  if (bytes > MAX_DOCUMENT_CONTENT_BYTES && bytes > Buffer.byteLength(doc.content, 'utf8')) return res.status(413).json({ error: 'Содержимое документа превышает 1 МиБ в UTF-8; существующий документ можно сохранить без увеличения размера.', code: 'DOCUMENT_TOO_LARGE' });
   db.prepare(
     `UPDATE documents SET title = ?, category = ?, content = ?, updated_at = datetime('now') WHERE id = ?`
   ).run(
     title,
     req.body?.category !== undefined ? (clean(req.body.category, 100) || 'Общая') : doc.category,
-    req.body?.content !== undefined ? String(req.body.content) : doc.content,
+    content,
     id
   );
   res.json({ document: db.prepare('SELECT * FROM documents WHERE id = ?').get(id) });

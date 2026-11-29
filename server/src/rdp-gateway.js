@@ -357,8 +357,17 @@ function handleConnection(ws) {
  * Подключает RDP-шлюз к HTTP-серверу (upgrade на /ws/rdp?ticket=<одноразовый тикет>).
  * Вызывать ПОСЛЕ создания http.Server и ДО server.listen().
  */
-function attachRdpGateway(server, { path: wsPath = '/ws/rdp' } = {}) {
+function parseRdpSessionLimit(value = process.env.RDP_MANAGER_MAX_RDP_SESSIONS) {
+  if (value === undefined) return 20;
+  const text = String(value);
+  if (!/^[0-9]+$/.test(text) || Number(text) < 1 || Number(text) > 1000) throw new Error('RDP_MANAGER_MAX_RDP_SESSIONS должен быть целым числом от 1 до 1000.');
+  return Number(text);
+}
+
+function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser = parseRdpSessionLimit() } = {}) {
+  maxSessionsPerUser = parseRdpSessionLimit(maxSessionsPerUser);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 100 * 1024 * 1024, perMessageDeflate: false });
+  const sessionsByUser = new Map();
 
   server.on('upgrade', (req, socket, head) => {
     let url;
@@ -374,7 +383,18 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp' } = {}) {
       return;
     }
 
+    if ((sessionsByUser.get(user.id) || 0) >= maxSessionsPerUser) {
+      console.warn('[rdp] отказ в upgrade: достигнут лимит сессий пользователя');
+      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      sessionsByUser.set(user.id, (sessionsByUser.get(user.id) || 0) + 1);
+      ws.once('close', () => {
+        const remaining = (sessionsByUser.get(user.id) || 1) - 1;
+        if (remaining) sessionsByUser.set(user.id, remaining);
+        else sessionsByUser.delete(user.id);
+      });
       ws.user = user;
       ws.connectionId = ticket.connectionId;
       handleConnection(ws);
@@ -386,6 +406,7 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp' } = {}) {
 
 module.exports = {
   attachRdpGateway,
+  parseRdpSessionLimit,
   // Экспорт для unit-тестов
   parseDestination,
   normalizeHost,

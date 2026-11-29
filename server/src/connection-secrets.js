@@ -2,6 +2,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { publishKeyFile } = require('./atomic-key-file');
 
 // A separate key file limits damage from a database-only leak. Back up this
 // file alongside the database; losing it makes stored passwords unrecoverable.
@@ -12,10 +13,16 @@ function createConnectionSecrets({ db, dataDir }) {
     try { raw = fs.readFileSync(keyPath); }
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      if (db.prepare('SELECT 1 FROM connection_secrets LIMIT 1').get()) throw new Error('Ключ хранилища подключений отсутствует; восстановите его из резервной копии.');
-      const generated = crypto.randomBytes(32);
-      try { fs.writeFileSync(keyPath, generated, { mode: 0o600, flag: 'wx' }); raw = generated; }
-      catch (writeError) { if (writeError.code !== 'EEXIST') throw writeError; raw = fs.readFileSync(keyPath); }
+      if (db.prepare('SELECT 1 FROM connection_secrets LIMIT 1').get()) {
+        // Another process may have published the key after the first read.
+        try { raw = fs.readFileSync(keyPath); }
+        catch (readError) {
+          if (readError.code !== 'ENOENT') throw readError;
+          throw new Error('Ключ хранилища подключений отсутствует; восстановите его из резервной копии.');
+        }
+      } else {
+        raw = publishKeyFile(keyPath, crypto.randomBytes(32));
+      }
     }
     if (raw.length !== 32) throw new Error('Повреждён ключ хранилища подключений.');
     return raw;

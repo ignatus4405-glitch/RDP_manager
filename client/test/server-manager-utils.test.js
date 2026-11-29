@@ -67,3 +67,11 @@ test('server panel URL follows service XML, supports TLS and rejects unsafe sett
   assert.throws(() => serverPanelUrl('<!DOCTYPE service><service/>', {}));
   assert.throws(() => serverPanelUrl('<service><env>', {}));
 });
+
+test('version comparison follows semantic prerelease and build precedence', () => {
+  assert.equal(compareVersions('1.4.0', '1.4.0-rc.1'), 1);
+  assert.equal(compareVersions('1.4.0-rc.10', '1.4.0-rc.2'), 1);
+  assert.equal(compareVersions('1.4.0-1', '1.4.0-alpha'), -1);
+  assert.equal(compareVersions('1.4.0+build.1', '1.4.0+build.2'), 0);
+  assert.throws(() => compareVersions('1.4.0-01', '1.4.0'));
+});

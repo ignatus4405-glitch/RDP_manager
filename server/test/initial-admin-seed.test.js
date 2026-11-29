@@ -1,0 +1,45 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+function inspect(dataDir, password) {
+  const env = { ...process.env, RDP_MANAGER_DATA: dataDir, RDP_MANAGER_SECRET: 'seed-test-token-secret' };
+  if (password === undefined) delete env.RDP_MANAGER_ADMIN_PASSWORD;
+  else env.RDP_MANAGER_ADMIN_PASSWORD = password;
+  const code = `const {db, seededAdmin, verifyPassword}=require('./server/src/db');
+    const user=db.prepare('SELECT password_hash FROM users WHERE username=?').get('admin');
+    console.log(JSON.stringify({ seededAdmin, correct: verifyPassword(process.env.CHECK_PASSWORD, user.password_hash), count: db.prepare('SELECT count(*) AS n FROM users').get().n })); db.close();`;
+  env.CHECK_PASSWORD = password || 'admin123';
+  const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', code], { cwd: path.join(__dirname, '../..'), env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!result.stdout.includes(env.CHECK_PASSWORD));
+  return JSON.parse(result.stdout.trim());
+}
+
+test('admin seeding never exports the initial password and preserves existing accounts', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-seed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = inspect(dir, 'private-admin-password');
+  assert.deepEqual(first.seededAdmin, { username: 'admin', usesDefaultPassword: false });
+  assert.equal(first.correct, true);
+  const restarted = inspect(dir, 'different-password');
+  assert.equal(restarted.seededAdmin, null); assert.equal(restarted.correct, false); assert.equal(restarted.count, 1);
+  assert.equal(inspect(dir, 'private-admin-password').correct, true);
+});
+
+test('fallback default is flagged without exposing it in seededAdmin', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-seed-default-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const result = inspect(dir);
+  assert.deepEqual(result.seededAdmin, { username: 'admin', usesDefaultPassword: true });
+  assert.equal(result.correct, true);
+});
+test('explicitly configured known default password is also flagged', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-seed-explicit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal(inspect(dir, 'admin123').seededAdmin.usesDefaultPassword, true);
+});

@@ -108,13 +108,22 @@ function serverPanelUrl(xml, inherited = {}) {
   return `${cert ? 'https' : 'http'}://${authority}:${Number(portText)}/`;
 }
 
+function parseVersion(value) {
+  const match = String(value || '').match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
+  if (!match || (match[4] && match[4].split('.').some((part) => /^0\d+$/.test(part)))) throw new Error('Некорректная версия.');
+  return { core: match.slice(1, 4).map(BigInt), pre: match[4]?.split('.') || [] };
+}
 function compareVersions(left, right) {
-  const parse = (version) => String(version || '').replace(/^v/i, '').split(/[.+-]/).slice(0, 3).map((part) => Number.parseInt(part, 10) || 0);
-  const a = parse(left);
-  const b = parse(right);
-  for (let index = 0; index < 3; index += 1) {
-    const delta = (a[index] || 0) - (b[index] || 0);
-    if (delta !== 0) return delta;
+  const a = parseVersion(left), b = parseVersion(right);
+  for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1;
+  if (!a.pre.length || !b.pre.length) return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1;
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    if (a.pre[i] === undefined || b.pre[i] === undefined) return a.pre[i] === undefined ? -1 : 1;
+    if (a.pre[i] === b.pre[i]) continue;
+    const an = /^\d+$/.test(a.pre[i]), bn = /^\d+$/.test(b.pre[i]);
+    if (an && bn) return BigInt(a.pre[i]) > BigInt(b.pre[i]) ? 1 : -1;
+    if (an !== bn) return an ? -1 : 1;
+    return a.pre[i] > b.pre[i] ? 1 : -1;
   }
   return 0;
 }

@@ -195,3 +195,36 @@ test('RDP handshake timeout is removed after TLS establishment', async (t) => {
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(tlsSocket.destroyed, false);
 });
+
+test('RDP WebSocket quota is per user, consumes denied tickets and frees slots on close', async (t) => {
+  const { parseRdpSessionLimit } = require('../src/rdp-gateway');
+  assert.equal(parseRdpSessionLimit('3'), 3);
+  for (const invalid of ['', '0', '1001', '-1', '2.5', '1x']) assert.throws(() => parseRdpSessionLimit(invalid));
+  const userId = Number(db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'employee')").run('quota-user', 'test').lastInsertRowid);
+  const server = http.createServer();
+  const wss = attachRdpGateway(server, { maxSessionsPerUser: 2 });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+    await new Promise((resolve) => server.close(resolve));
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  });
+  const issue = (user) => rdpTickets.issue({ userId: user, tokenVersion: 0, connectionId: 1, ip: '127.0.0.1' });
+  const open = (ticket) => new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
+    socket.once('open', () => resolve({ socket, status: 101 }));
+    socket.once('unexpected-response', (_request, response) => { response.resume(); resolve({ status: response.statusCode }); });
+    socket.once('error', reject);
+  });
+  const first = await open(issue(1)); const second = await open(issue(1));
+  assert.equal(first.status, 101); assert.equal(second.status, 101);
+  const deniedTicket = issue(1);
+  assert.equal((await open(deniedTicket)).status, 429);
+  assert.equal((await open(deniedTicket)).status, 401);
+  const anotherUser = await open(issue(userId)); assert.equal(anotherUser.status, 101);
+  const serverSocket = [...wss.clients].find((socket) => socket.user.id === 1);
+  const serverClosed = new Promise((resolve) => serverSocket.once('close', resolve));
+  first.socket.close(); await serverClosed;
+  const replacement = await open(issue(1)); assert.equal(replacement.status, 101);
+});

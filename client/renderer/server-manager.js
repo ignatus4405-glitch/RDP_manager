@@ -90,6 +90,28 @@ async function runAction(action) {
   }
 }
 
+let serverReleaseUrl = null;
+let serverCheckInProgress = false;
+function renderServerUpdate(result) {
+  serverReleaseUrl = result.releaseUrl;
+  $('serverUpdateMessage').textContent = result.available
+    ? `Сервер v${result.current}; доступен релиз v${result.latest}.`
+    : `Сервер v${result.current}; последний релиз v${result.latest}.`;
+  $('btnServerRelease').classList.remove('hidden');
+}
+async function checkServerUpdates() {
+  if (serverCheckInProgress) return;
+  serverCheckInProgress = true;
+  $('btnCheckServerUpdates').disabled = true;
+  $('serverUpdateMessage').textContent = 'Проверяю версию серверного компонента…';
+  try { renderServerUpdate(await server.checkUpdates()); }
+  catch (error) {
+    serverReleaseUrl = null;
+    $('btnServerRelease').classList.add('hidden');
+    $('serverUpdateMessage').textContent = `Не удалось проверить версию сервера: ${error.message}`;
+  } finally { serverCheckInProgress = false; $('btnCheckServerUpdates').disabled = false; }
+}
+
 function renderUpdateState(update) {
   const install = $('btnInstallUpdate');
   const release = $('btnRelease');
@@ -123,6 +145,8 @@ $('btnPanel').addEventListener('click', async () => {
     if (!result.ok) toast(result.message || 'Служба не запущена.');
   } catch (error) { toast(error.message); }
 });
+$('btnCheckServerUpdates').addEventListener('click', checkServerUpdates);
+$('btnServerRelease').addEventListener('click', () => server.openRelease(serverReleaseUrl));
 $('btnCheckUpdates').addEventListener('click', checkUpdates);
 $('btnRelease').addEventListener('click', () => server.openRelease());
 $('btnInstallUpdate').addEventListener('click', async () => {
@@ -139,11 +163,12 @@ $('btnLogFolder').addEventListener('click', async () => {
 
 window.rdpManager.updates.onState(renderUpdateState);
 window.rdpManager.updates.state().then(renderUpdateState).catch(() => {});
+server.onUpdateResult(renderServerUpdate);
 server.onToast((message) => toast(message));
 
 (async function start() {
   $('versionLabel').textContent = `v${await window.rdpManager.version()}`;
-  await Promise.all([refreshStatus(), refreshLogs(), checkUpdates()]);
+  await Promise.all([refreshStatus(), refreshLogs(), checkServerUpdates(), checkUpdates()]);
   setInterval(() => { if (!busy) refreshStatus(); }, 2500);
   setInterval(() => refreshLogs(), 2500);
 })();

@@ -17,7 +17,8 @@
     <p class="muted">Единый доступ к инфраструктуре: RDP, AnyDesk, RustDesk</p>
 
     <label for="serverUrl">Адрес сервера</label>
-    <input id="serverUrl" spellcheck="false" placeholder="http://192.168.0.10:8720" />
+    <input id="serverUrl" spellcheck="false" placeholder="http://192.168.0.10:8720" aria-describedby="serverTransportStatus" />
+    <div id="serverTransportStatus" class="transport-status" data-kind="unknown" role="status" aria-live="polite">Проверьте адрес сервера и способ подключения.</div>
 
     <label for="loginUsername">Логин</label>
     <input id="loginUsername" autocomplete="username" spellcheck="false" placeholder="ivanov" />
@@ -108,7 +109,7 @@
     <section id="connectionsView" class="view">
       <div class="view-header">
         <div><h2>Подключения</h2><p class="muted">Доступные RDP, RustDesk, SSH и SFTP узлы</p></div>
-        <button id="btnAddConnection" class="btn-primary admin-only hidden">+ Добавить подключение</button>
+        <button id="btnAddConnection" class="btn-primary admin-only hidden" aria-keyshortcuts="Control+N" title="Добавить подключение (Ctrl+N)">+ Добавить подключение</button>
       </div>
 
       <div class="toolbar">

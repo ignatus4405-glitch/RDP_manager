@@ -44,6 +44,10 @@
   .badge.employee { background: #22c55e22; color: #86efac; border: 1px solid #22c55e44; }
   .badge.off { background: #ef444422; color: #fca5a5; border: 1px solid #ef444455; }
   #loginView, #requiredPasswordView { max-width: 420px; margin: 8vh auto 0; }
+  .transport-status { max-width: 1060px; margin: 16px auto 0; padding: 12px 16px; border: 1px solid #64748b; border-radius: 8px; background: #1e293b; color: #e2e8f0; font-size: 13px; line-height: 1.5; }
+  .transport-status[data-kind="http"] { border-color: #fbbf24; background: #422006; color: #fef3c7; }
+  .transport-status[data-kind="https"] { border-color: #4ade80; background: #052e16; color: #dcfce7; }
+  @media (max-width: 1100px) { .transport-status { margin-left: 16px; margin-right: 16px; } }
   #appView { display: none; }
   .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
   .toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--accent); padding: 10px 20px; border-radius: 10px; font-size: 13.5px; display: none; z-index: 50; max-width: 90vw; }
@@ -52,6 +56,8 @@
 </style>
 </head>
 <body>
+
+<div id="transportStatus" class="transport-status" data-kind="unknown" role="status">Проверьте способ подключения к серверу.</div>
 
 <!-- Экран входа -->
 <div id="loginView" class="card">
@@ -134,6 +140,17 @@
 
 <script>
 'use strict';
+const transportStatus = document.getElementById('transportStatus');
+if (window.location.protocol === 'http:') {
+  transportStatus.dataset.kind = 'http';
+  transportStatus.textContent = 'HTTP: соединение не шифруется. При сетевом доступе логин, пароль и данные могут быть перехвачены. По возможности используйте HTTPS.';
+} else if (window.location.protocol === 'https:') {
+  transportStatus.dataset.kind = 'https';
+  transportStatus.textContent = 'HTTPS: браузер подключён к этому адресу по HTTPS. Проверьте адрес и доверие к сертификату сервера.';
+} else {
+  transportStatus.dataset.kind = 'unknown';
+  transportStatus.textContent = 'Не удалось определить протокол подключения. Проверьте адрес сервера.';
+}
 let token = sessionStorage.getItem('rdp_admin_token') || null;
 let me = null;
 
