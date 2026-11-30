@@ -146,6 +146,7 @@ jobs:
 
       - name: Проверка реального удаления Windows-службы и сохранения данных
         if: runner.os == 'Windows'
+        timeout-minutes: 8
         shell: pwsh
         run: |
           try { & ./client/test/integration/windows-uninstall.ps1 }

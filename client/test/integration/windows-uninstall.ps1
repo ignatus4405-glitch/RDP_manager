@@ -12,7 +12,11 @@ foreach ($hive in @('HKLM:', 'HKCU:')) {
   if (Test-Path "$hive\SOFTWARE\$regName") { throw 'Refusing to alter an existing installation' }
 }
 function Run-Exe([string]$exe, [string]$args) {
-  $process = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru
+  $process = Start-Process -FilePath $exe -ArgumentList $args -PassThru
+  if (-not $process.WaitForExit(120000)) {
+    & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+    throw "Process timed out: $([IO.Path]::GetFileName($exe)); phase=$script:phase"
+  }
   return $process.ExitCode
 }
 function Init-Data([string]$data) {
@@ -53,10 +57,14 @@ function Hash-Data([string]$data) {
 }
 try {
   New-Item -ItemType Directory -Path $root | Out-Null
+  $script:phase = 'external install'
+  Write-Host '::notice::Windows uninstall phase: external install'
   $install = Join-Path $root 'external-app'; $data = Join-Path $root 'external-data'
   Init-Data $data; Install-Server $install $data
   $hash = Hash-Data $data
-  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') '/S'
+  $script:phase = 'uninstall'
+  Write-Host '::notice::Windows uninstall phase: uninstall'
+  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"
   if ($code -ne 0) { throw "External-data uninstaller returned $code" }
   if ((Hash-Data $data) -ne $hash) { throw 'External database changed during uninstall' }
   if (-not (Test-Path (Join-Path $data 'secret.key'))) { throw 'External token key removed' }
@@ -64,15 +72,21 @@ try {
   for ($i = 0; $i -lt 30 -and (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
   if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Service remained registered' }
 
+  $script:phase = 'internal install'
+  Write-Host '::notice::Windows uninstall phase: internal install'
   $install = Join-Path $root 'internal-app'; $data = Join-Path $install 'data'
   Init-Data $data; Install-Server $install $data
   $hash = Hash-Data $data
   # Existing uninstallers can delete their entire app tree: a new installer
   # must refuse the upgrade before invoking one if data resides inside it.
+  $script:phase = 'unsafe upgrade'
+  Write-Host '::notice::Windows uninstall phase: unsafe upgrade'
   $code = Run-Exe $installer "/S /D=$install"
   if ($code -eq 0) { throw 'Unsafe in-tree upgrade was not refused' }
   if ((Hash-Data $data) -ne $hash) { throw 'Database changed during refused upgrade' }
-  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') '/S'
+  $script:phase = 'uninstall'
+  Write-Host '::notice::Windows uninstall phase: uninstall'
+  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"
   if ($code -ne 0) { throw "Internal-data uninstaller returned $code" }
   if ((Hash-Data $data) -ne $hash) { throw 'Internal database changed during uninstall' }
   if (-not (Test-Path (Join-Path $data 'secret.key'))) { throw 'Internal token key removed' }
