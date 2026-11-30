@@ -70,3 +70,21 @@ test('new Windows data directory gets protected ACL; existing ACL stays unchange
   assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout.trim(), 'EXISTING');
   assert.equal(acl(existing), oldAcl);
 });
+
+test('legacy compatibility changes only the exact known helper', {skip: !windows}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-helper-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const tools = path.join(dir, 'tools'); const install = path.join(dir, 'app');
+  fs.mkdirSync(tools); fs.mkdirSync(path.join(install, 'server'), {recursive:true});
+  for (const name of ['upgrade-service-helper.ps1', 'prepare-server-service-legacy.ps1']) fs.copyFileSync(path.join(root, name), path.join(tools, name));
+  fs.copyFileSync(path.join(root, 'prepare-server-service.ps1'), path.join(tools, 'prepare-server-service-fixed.ps1'));
+  const target = path.join(install, 'server', 'prepare-server-service.ps1');
+  const legacy = fs.readFileSync(path.join(root, 'prepare-server-service-legacy.ps1'), 'utf8');
+  fs.writeFileSync(target, legacy.replace(/\r?\n/g, '\r\n'));
+  const execute = () => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(tools, 'upgrade-service-helper.ps1')], {env:{...process.env, RDP_INSTALL_DIR:install}, encoding:'utf8'});
+  let result = execute(); assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(target, 'utf8'), fs.readFileSync(path.join(root, 'prepare-server-service.ps1'), 'utf8'));
+  fs.writeFileSync(target, '# custom administrator script\n');
+  result = execute(); assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(target, 'utf8'), '# custom administrator script\n');
+});

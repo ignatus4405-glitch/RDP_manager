@@ -156,6 +156,24 @@ try {
   $oldInstaller = Join-Path $root 'RDPManager-Setup-1.4.38.exe'
   Invoke-WebRequest -Uri 'https://github.com/ignatus4405-glitch/RDP_manager/releases/download/v1.4.38/RDPManager-Setup-1.4.38.exe' -OutFile $oldInstaller
   $newInstaller = $installer; $installer = $oldInstaller
+  $install = Join-Path $root 'legacy-external-app'; $data = Join-Path $root 'legacy-external-data'
+  Init-Data $data; Install-Server $install $data
+  $hash = Hash-Data $data; $installer = $newInstaller
+  $script:phase = 'upgrade previous release with external data'
+  Write-Host '::notice::Windows uninstall phase: upgrade previous release with external data'
+  $code = Run-Exe $installer "/S /D=$install"
+  if ($code -ne 0) { throw "Previous release upgrade returned $code" }
+  if ((Hash-Data $data) -ne $hash) { throw 'Data changed during previous release upgrade' }
+  if (-not (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue)) { throw 'Upgrade removed service registration' }
+  $svc = Get-Service -Name RDPManagerServer
+  if ($svc.Status -eq 'Running') { Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop }
+  $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)); $svc.Dispose()
+  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"
+  if ($code -ne 0) { throw "Previous release upgrade uninstaller returned $code" }
+  if ((Hash-Data $data) -ne $hash) { throw 'Data changed after previous release uninstall' }
+  for ($i = 0; $i -lt 30 -and (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+  if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Previous release service remained registered' }
+  $installer = $oldInstaller
   $install = Join-Path $root 'legacy-app'; $data = Join-Path $install 'data'
   Init-Data $data; Install-Server $install $data
   $hash = Hash-Data $data

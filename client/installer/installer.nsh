@@ -36,6 +36,16 @@ Var RdpPasswordInput
 Var RdpPasswordConfirm
 !endif
 
+; Silent updates must never block on an invisible error dialog.
+!macro RdpInstallError MESSAGE
+  SetErrorLevel 1
+  ${If} ${Silent}
+    DetailPrint "${MESSAGE}"
+  ${Else}
+    MessageBox MB_ICONSTOP "${MESSAGE}"
+  ${EndIf}
+!macroend
+
 ; Override electron-builder's ShowInstDetails nevershow so the fixed stage
 ; labels are visible once custom installation begins. No disk log is created.
 !macro customHeader
@@ -79,7 +89,7 @@ Var RdpPasswordConfirm
       ${If} $0 != 0
       ${OrIf} $2 != "SAFE"
         ${IfNot} ${Silent}
-          MessageBox MB_ICONSTOP "Установка остановлена до удаления старых файлов: данные могут находиться в папке программы или её не удалось проверить. Данные сохранены: $RdpPreviousDataDirectory. Сделайте резервную копию и обратитесь к инструкции."
+          !insertmacro RdpInstallError "Установка остановлена до удаления старых файлов: данные могут находиться в папке программы или её не удалось проверить. Данные сохранены: $RdpPreviousDataDirectory. Сделайте резервную копию и обратитесь к инструкции."
         ${EndIf}
         SetErrorLevel 1
         Abort
@@ -91,7 +101,7 @@ Var RdpPasswordConfirm
       Pop $1
       ${If} $0 != 0
         ${IfNot} ${Silent}
-          MessageBox MB_ICONSTOP "Не удалось подготовить безопасное обновление старой службы. Данные сохранены."
+          !insertmacro RdpInstallError "Не удалось подготовить безопасное обновление старой службы. Данные сохранены."
         ${EndIf}
         SetErrorLevel 1
         Abort
@@ -218,7 +228,7 @@ Function RdpPasswordPageLeave
   StrCmpS $RdpAdminPassword $0 rdp_password_match
   StrCpy $RdpAdminPassword ""
   StrCpy $0 ""
-  MessageBox MB_ICONSTOP "Пароли не совпадают."
+  !insertmacro RdpInstallError "Пароли не совпадают."
   Abort
   rdp_password_match:
   StrCpy $0 ""
@@ -226,7 +236,7 @@ Function RdpPasswordPageLeave
     StrLen $0 $RdpAdminPassword
     ${If} $0 < 12
       StrCpy $RdpAdminPassword ""
-      MessageBox MB_ICONSTOP "Пароль должен содержать не менее 12 символов."
+      !insertmacro RdpInstallError "Пароль должен содержать не менее 12 символов."
       Abort
     ${EndIf}
   ${EndIf}
@@ -261,7 +271,7 @@ Function RdpComponentsPageLeave
   ${NSD_GetText} $RdpDataDirectoryInput $RdpDataDirectory
   ${If} $RdpInstallServer == "1"
     ${If} $RdpDataDirectory == ""
-      MessageBox MB_ICONSTOP "Укажите папку для базы и ключа серверной части."
+      !insertmacro RdpInstallError "Укажите папку для базы и ключа серверной части."
       Abort
     ${EndIf}
     ; Только абсолютные пути на дисках; корень диска не подходит.
@@ -269,18 +279,18 @@ Function RdpComponentsPageLeave
     StrCpy $1 $RdpDataDirectory 1 2
     ${If} $0 != ":"
     ${OrIf} $1 != "\"
-      MessageBox MB_ICONSTOP "Выберите абсолютный путь на локальном диске."
+      !insertmacro RdpInstallError "Выберите абсолютный путь на локальном диске."
       Abort
     ${EndIf}
     GetFullPathName $RdpDataDirectory "$RdpDataDirectory"
     StrLen $0 $RdpDataDirectory
     ${If} $0 <= 3
-      MessageBox MB_ICONSTOP "Выберите отдельную папку, а не корень диска."
+      !insertmacro RdpInstallError "Выберите отдельную папку, а не корень диска."
       Abort
     ${EndIf}
     ${StrStr} $0 "$RdpDataDirectory" "%"
     ${If} $0 != ""
-      MessageBox MB_ICONSTOP "Путь не должен содержать знак процента (%). Выберите другую папку."
+      !insertmacro RdpInstallError "Путь не должен содержать знак процента (%). Выберите другую папку."
       Abort
     ${EndIf}
   ${EndIf}
@@ -307,11 +317,11 @@ FunctionEnd
         ClearErrors
         CopyFiles /SILENT "${RDP_LEGACY_SERVER}\data\*.*" "$1"
         ${If} ${Errors}
-          MessageBox MB_ICONSTOP "Не удалось перенести базу и ключ старого сервера. Старые данные сохранены в Program Files; исправьте доступ и повторите установку."
+          !insertmacro RdpInstallError "Не удалось перенести базу и ключ старого сервера. Старые данные сохранены в Program Files; исправьте доступ и повторите установку."
           Abort
         ${EndIf}
         ${IfNot} ${FileExists} "$1\rdp-manager.db"
-          MessageBox MB_ICONSTOP "После переноса не найдена база старого сервера. Старые данные сохранены; повторите установку."
+          !insertmacro RdpInstallError "После переноса не найдена база старого сервера. Старые данные сохранены; повторите установку."
           Abort
         ${EndIf}
       ${EndIf}
@@ -348,11 +358,11 @@ FunctionEnd
     Pop $0
     Pop $1
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось безопасно подготовить каталог данных. Существующие файлы не удалялись."
+      !insertmacro RdpInstallError "Не удалось безопасно подготовить каталог данных. Существующие файлы не удалялись."
       Abort
     ${EndIf}
     ${If} $1 == ""
-      MessageBox MB_ICONSTOP "Не удалось проверить каталог данных. Существующие файлы не удалялись."
+      !insertmacro RdpInstallError "Не удалось проверить каталог данных. Существующие файлы не удалялись."
       Abort
     ${EndIf}
     ; For an existing directory no ACL change is made; the administrator must
@@ -385,7 +395,7 @@ FunctionEnd
       StrCpy $2 $1 4
       ${If} $0 != 0
       ${OrIf} $2 != "SAFE"
-        MessageBox MB_ICONSTOP "Перенос старого сервера остановлен: расположение данных невозможно безопасно отделить от старой программы. Файлы сохранены: $R6."
+        !insertmacro RdpInstallError "Перенос старого сервера остановлен: расположение данных невозможно безопасно отделить от старой программы. Файлы сохранены: $R6."
         Abort
       ${EndIf}
     ${Next}
@@ -405,7 +415,7 @@ FunctionEnd
     Pop $0
     Pop $1
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось безопасно остановить службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
+      !insertmacro RdpInstallError "Не удалось безопасно остановить службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
     !insertmacro RdpInstallStage "Копирование файлов серверного компонента."
@@ -426,24 +436,24 @@ FunctionEnd
     ${If} $RdpPreviousDataDirectory != $RdpDataDirectory
     ${AndIf} ${FileExists} "$RdpPreviousDataDirectory\rdp-manager.db"
       ${If} ${FileExists} "$RdpDataDirectory\rdp-manager.db"
-        MessageBox MB_ICONSTOP "В выбранной папке уже есть база. Выберите пустую папку, чтобы не потерять существующие данные."
+        !insertmacro RdpInstallError "В выбранной папке уже есть база. Выберите пустую папку, чтобы не потерять существующие данные."
         Abort
       ${EndIf}
       CreateDirectory "$RdpDataDirectory"
       ClearErrors
       CopyFiles /SILENT "$RdpPreviousDataDirectory\*.*" "$RdpDataDirectory"
       ${If} ${Errors}
-        MessageBox MB_ICONSTOP "Не удалось скопировать данные сервера. Исходные файлы сохранены."
+        !insertmacro RdpInstallError "Не удалось скопировать данные сервера. Исходные файлы сохранены."
         Abort
       ${EndIf}
       ${IfNot} ${FileExists} "$RdpDataDirectory\rdp-manager.db"
-        MessageBox MB_ICONSTOP "Не удалось проверить копию базы. Исходные файлы сохранены."
+        !insertmacro RdpInstallError "Не удалось проверить копию базы. Исходные файлы сохранены."
         Abort
       ${EndIf}
     ${EndIf}
     CreateDirectory "$RdpDataDirectory"
     ${IfNot} ${FileExists} "$RdpDataDirectory\."
-      MessageBox MB_ICONSTOP "Не удалось создать папку базы данных."
+      !insertmacro RdpInstallError "Не удалось создать папку базы данных."
       Abort
     ${EndIf}
     CreateDirectory "${RDP_SERVER_DATA}\logs"
@@ -455,7 +465,7 @@ FunctionEnd
     nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\server\configure-server-data.ps1"'
     Pop $0
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось настроить путь базы для службы (код $0)."
+      !insertmacro RdpInstallError "Не удалось настроить путь базы для службы (код $0)."
       Abort
     ${EndIf}
 
@@ -467,7 +477,7 @@ FunctionEnd
     Pop $0
     ${If} $0 == "2"
       ${If} $RdpAdminPassword == ""
-        MessageBox MB_ICONSTOP "Для новой базы требуется пароль admin. Запустите установщик с интерфейсом и задайте пароль на странице настройки."
+        !insertmacro RdpInstallError "Для новой базы требуется пароль admin. Запустите установщик с интерфейсом и задайте пароль на странице настройки."
         Abort
       ${EndIf}
       !insertmacro RdpInstallStage "Первоначальная настройка администратора."
@@ -475,14 +485,14 @@ FunctionEnd
       Pop $0
       StrCpy $RdpAdminPassword ""
       ${If} $0 == "3"
-        MessageBox MB_ICONSTOP "Пароль не соответствует политике безопасности. Выберите другой пароль и повторите установку; база и ключи сохраняются."
+        !insertmacro RdpInstallError "Пароль не соответствует политике безопасности. Выберите другой пароль и повторите установку; база и ключи сохраняются."
         Abort
       ${EndIf}
     ${Else}
       StrCpy $RdpAdminPassword ""
     ${EndIf}
     ${If} $0 != "0"
-      MessageBox MB_ICONSTOP "Не удалось завершить первоначальную настройку (результат $0). Служба не запущена; данные сохранены."
+      !insertmacro RdpInstallError "Не удалось завершить первоначальную настройку (результат $0). Служба не запущена; данные сохранены."
       Abort
     ${EndIf}
 
@@ -495,7 +505,7 @@ FunctionEnd
     Pop $0
     Pop $1
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось зарегистрировать службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
+      !insertmacro RdpInstallError "Не удалось зарегистрировать службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
     !insertmacro RdpInstallStage "Настройка брандмауэра и запуск службы."
@@ -503,7 +513,9 @@ FunctionEnd
     ExecWait 'netsh advfirewall firewall add rule name="${RDP_FIREWALL_RULE}" dir=in action=allow protocol=TCP localport=8720' $0
     ExecWait '"$INSTDIR\server\RDPManagerServer.exe" start' $0
     ${If} $0 != 0
-      MessageBox MB_ICONEXCLAMATION "Служба установлена, но не запустилась (код $0). Откройте управление сервером и проверьте журнал."
+      ${IfNot} ${Silent}
+        MessageBox MB_ICONEXCLAMATION "Служба установлена, но не запустилась (код $0). Откройте управление сервером и проверьте журнал."
+      ${EndIf}
     ${EndIf}
   ${Else}
     ; Новые версии сохраняют регистрацию службы при обновлении. Если пользователь
@@ -516,7 +528,7 @@ FunctionEnd
       Pop $0
       Pop $1
       ${If} $0 != 0
-        MessageBox MB_ICONSTOP "Не удалось удалить службу сервера (код $0).$\r$\n$\r$\nПодробности: $1"
+        !insertmacro RdpInstallError "Не удалось удалить службу сервера (код $0).$\r$\n$\r$\nПодробности: $1"
         Abort
       ${EndIf}
       ${IfNot} ${Silent}
@@ -582,7 +594,7 @@ FunctionEnd
   ${EndIf}
   ${If} $RdpRemovalSafety != "SAFE"
   ${AndIf} ${isUpdated}
-    MessageBox MB_ICONSTOP "Обновление остановлено до удаления файлов: каталог данных может находиться внутри папки программы или путь невозможно безопасно проверить. Данные сохранены: $RdpDataDirectory. Создайте резервную копию и обратитесь к инструкции."
+    !insertmacro RdpInstallError "Обновление остановлено до удаления файлов: каталог данных может находиться внутри папки программы или путь невозможно безопасно проверить. Данные сохранены: $RdpDataDirectory. Создайте резервную копию и обратитесь к инструкции."
     Abort
   ${EndIf}
   ; При обновлении останавливаем службу, но не удаляем её регистрацию: открытая
@@ -595,7 +607,7 @@ FunctionEnd
     Pop $0
     Pop $1
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось остановить службу перед обновлением (код $0).$\r$\n$\r$\nПодробности: $1"
+      !insertmacro RdpInstallError "Не удалось остановить службу перед обновлением (код $0).$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
   ${ElseIfNot} ${isUpdated}
