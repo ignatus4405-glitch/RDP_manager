@@ -13,7 +13,7 @@ RDP Manager — система единого доступа к инфрастр
 | Команда | Что делает |
 |---|---|
 | `npm install` | установка (workspaces server+client). **В sandbox без доступа к `objects.githubusercontent.com`** ставьте `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — иначе postinstall electron упадёт TLS-ошибкой; на обычной машине ставить НЕ нужно |
-| `npm run server` | запуск сервера :8720. При первом старте создаёт `server/data/rdp-manager.db` и `admin/admin123` (смена обязательна) |
+| `npm run server` | запуск сервера :8720. Для пустой БД требует первоначальной настройки администратора (см. README); стандартного пароля нет |
 | `npm run client` | Electron-клиент |
 | `npm run server-manager` | GUI Windows-службы (в dev-режиме; служебные кнопки активны в Windows) |
 | `npm run check` | `node --check` всех JS, включая менеджер и build-скрипт |
@@ -24,7 +24,7 @@ RDP Manager — система единого доступа к инфрастр
 | `npm run stage:windows-server --workspace client` | скачивает/проверяет закреплённый WinSW и готовит `client/build/server-payload/` для общего Windows-установщика |
 | `node client/scripts/make-latest-yml.js` | генерация `latest(-linux).yml` для автообновления (CI делает сам на тегах) |
 | `server/installer/linux/install.sh` | установка сервера в `/opt/rdp-manager-server` + systemd (внутри tar.gz) |
-| `client/build/installer.nsh` + `server/installer/windows/RDPManagerServer.xml` | единый компонентный NSIS для Windows и конфигурация WinSW-службы |
+| `client/installer/installer.nsh` + `server/installer/windows/RDPManagerServer.xml` | единый компонентный NSIS для Windows и конфигурация WinSW-службы |
 
 ## Карта файлов
 ```
@@ -43,7 +43,7 @@ client/main.js        — Electron-клиент + `--server-manager` GUI/tray, I
 client/preload.js     — contextBridge: клиентский API + `rdpManager.server.*` для фиксированных команд/логов службы
 client/server-manager-utils.js — парсер состояния службы, ограниченный tail лог-файла, сравнение версий
 client/renderer/server-manager.* — окно состояния/управления/обновлений/логов службы
-client/build/installer.nsh — NSIS-страница выбора client/server/both, WinSW install/uninstall, migration legacy server
+client/installer/installer.nsh — NSIS-страница выбора client/server/both, WinSW install/uninstall, migration legacy server
 client/scripts/stage-windows-server.js — staging SEA + pinned WinSW (SHA-256) для общего инсталлятора
 client/renderer/*.js  — UI (vanilla, без фреймворка); md.js — безопасный Markdown→HTML
 client/renderer/ironrdp-entry.mjs — вход IIFE-бандла встроенного RDP (IronRDP WASM, wasm как data:URL)
@@ -86,7 +86,7 @@ release-please-config.json / .release-please-manifest.json — конфигур�
 3. **Теги подключений** хранятся через `tags` колонку `"a,b,c"` (без пробелов) — фильтр `tag=` требует точного совпадения элемента; нормализация на сервере (`normalizeTags`).
 4. **Запуск программ**: адреса валидируются на управляющие символы; `spawn` без `shell` — не собирайте командную строку строкой. AnyDesk ID чистится от пробелов (`123 456 789` → `123456789`).
 5. **Токены**: секрет подписи лежит в `server/data/secret.key` (создаётся при первом старте, НЕ коммитится; можно переопределить env `RDP_MANAGER_SECRET`). Если ключ удалить — все выданные токены перестанут быть валидными, пользователи просто войдут заново.
-6. **БД и `must_change_password`**: свежий сервер всегда создаёт `admin/admin123` с обязательной сменой. Не коммитьте `server/data/`.
+6. **БД и `must_change_password`**: свежий сервер без первоначальной настройки не начинает слушать сеть. Мастер создаёт admin с выбранным паролем; для bootstrap через переменную окружения требуется смена при первом входе. Не коммитьте `server/data/`.
 7. **Версии**: обновлять вручную только в release PR — синхронно в root/client/server `package.json`, `package-lock.json`, release manifest и CHANGELOG; обычные feature/fix PR версию не меняют.
 8. **Публикация релиза** — вручную отправить тег `v*`, затем проверить assets командой `gh release view vX.Y.Z`. Build публикует единый Windows NSIS, AppImage, Linux server tar.gz и `latest*.yml` через `softprops/action-gh-release` (НЕ `electron-builder --publish`). `latest.yml`/`latest-linux.yml` генерирует `client/scripts/make-latest-yml.js`. В `build.publish` клиента задан GitHub provider для electron-updater; сборка в CI получает `GH_TOKEN`, а фактическая публикация assets выполняется workflow после отправки тега.
 9. **Приватный репозиторий**: автообновление клиентов не скачает установщик анонимно — см. CONTRIBUTING.md.

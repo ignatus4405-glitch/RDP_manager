@@ -30,7 +30,7 @@ npm run stage:windows-server --workspace client
 npm run dist --workspace client
 ```
 
-Скрипт `client/scripts/stage-windows-server.js` скачивает WinSW **v2.13.0** с официального GitHub Release, проверяет закреплённый SHA-256 и кладёт комплект в `client/build/server-payload/`. NSIS-страница и действия компонентов описаны в `client/build/installer.nsh`; сервис — в `server/installer/windows/RDPManagerServer.xml`. Сборка требует Windows: SEA нужно собирать под целевую ОС.
+Скрипт `client/scripts/stage-windows-server.js` скачивает WinSW **v2.13.0** с официального GitHub Release, проверяет закреплённый SHA-256 и кладёт комплект в `client/build/server-payload/`. NSIS-страница и действия компонентов описаны в `client/installer/installer.nsh` (файл `client/build/installer.nsh` — прежняя копия и сборкой больше не используется); сервис — в `server/installer/windows/RDPManagerServer.xml`. Сборка требует Windows: SEA нужно собирать под целевую ОС.
 
 ## Linux — `RDPManager-Server-<версия>-linux-x64.tar.gz`
 

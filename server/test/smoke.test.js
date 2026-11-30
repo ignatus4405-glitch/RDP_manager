@@ -52,7 +52,7 @@ test('server smoke: health → login → CRUD → защита доступа', 
     process.execPath,
     ['--disable-warning=ExperimentalWarning', path.join(__dirname, '..', 'src', 'index.js')],
     {
-      env: { ...process.env, RDP_MANAGER_PORT: String(port), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dataDir, RDP_MANAGER_LOG_DIR: path.join(dataDir, 'logs') },
+      env: { ...process.env, RDP_MANAGER_ADMIN_PASSWORD: 'unique-smoke-admin-password', RDP_MANAGER_PORT: String(port), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dataDir, RDP_MANAGER_LOG_DIR: path.join(dataDir, 'logs') },
       stdio: ['ignore', 'pipe', 'pipe'],
     }
   );
@@ -130,7 +130,7 @@ test('server smoke: health → login → CRUD → защита доступа', 
   const unknownLoginBody = await unknownLogin.json(), badLoginBody = await badLogin.json();
   assert.deepEqual(unknownLoginBody, badLoginBody); assert.equal(badLoginBody.code, 'UNAUTHORIZED');
 
-  const login = await post('/api/login', { username: 'admin', password: 'admin123' });
+  const login = await post('/api/login', { username: 'admin', password: 'unique-smoke-admin-password' });
   assert.equal(login.status, 200);
   let { token, user } = await login.json();
   assert.equal(user.role, 'admin');
@@ -145,17 +145,17 @@ test('server smoke: health → login → CRUD → защита доступа', 
   // Default admin must change their initial password before using stored secrets.
   const lockedSecret = await fetch(base + '/api/connections/1/secret', { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(lockedSecret.status, 403);
-  assert.equal((await post('/api/change-password', { current_password: 'admin123', new_password: 'admin123' }, token)).status, 400);
+  assert.equal((await post('/api/change-password', { current_password: 'unique-smoke-admin-password', new_password: 'unique-smoke-admin-password' }, token)).status, 400);
   assert.equal((await get('/api/users', token)).status, 403);
   const logoutResult = await post('/api/auth/logout', {}, token);
   assert.equal(logoutResult.status, 200); assert.equal((await get('/api/me', token)).status, 401);
-  token = (await (await post('/api/login', { username: 'admin', password: 'admin123' })).json()).token;
+  token = (await (await post('/api/login', { username: 'admin', password: 'unique-smoke-admin-password' })).json()).token;
   const initialToken = token;
   for (const invalid of ['short', 'Password1234', 'admin']) {
-    const rejected = await post('/api/change-password', { current_password: 'admin123', new_password: invalid }, token);
+    const rejected = await post('/api/change-password', { current_password: 'unique-smoke-admin-password', new_password: invalid }, token);
     assert.equal(rejected.status, 400);
   }
-  const passwordChanged = await post('/api/change-password', { current_password: 'admin123', new_password: 'safe-admin-passphrase-456' }, token);
+  const passwordChanged = await post('/api/change-password', { current_password: 'unique-smoke-admin-password', new_password: 'safe-admin-passphrase-456' }, token);
   assert.equal(passwordChanged.status, 200);
   token = (await passwordChanged.json()).token;
   assert.equal((await get('/api/me', initialToken)).status, 401);

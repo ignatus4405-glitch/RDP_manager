@@ -81,6 +81,14 @@ jobs:
           npm run build:sea --workspace server
           npm run stage:windows-server --workspace client
 
+      - name: Проверка локальной настройки Windows SEA
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:RDP_TEST_SERVER_EXE = (Resolve-Path 'server/dist/rdp-manager-server.exe').Path
+          node --test client/test/windows-setup-sea.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Сборка установщика (electron-builder, без публикации)
         shell: bash
         env:
@@ -179,10 +187,10 @@ jobs:
           cp server/dist/rdp-manager-server /tmp/sea-test/
           cp -r server/web /tmp/sea-test/
           chmod +x /tmp/sea-test/rdp-manager-server
-          (cd /tmp/sea-test && RDP_MANAGER_PORT=8799 ./rdp-manager-server > /tmp/sea-test.log 2>&1 & echo $! > /tmp/sea-test.pid)
+          (cd /tmp/sea-test && RDP_MANAGER_PORT=8799 RDP_MANAGER_ADMIN_PASSWORD=sea-smoke-test-passphrase ./rdp-manager-server > /tmp/sea-test.log 2>&1 & echo $! > /tmp/sea-test.pid)
           for i in $(seq 1 40); do curl -sf http://127.0.0.1:8799/api/health && break || sleep 0.5; done
           echo
-          curl -sf -X POST http://127.0.0.1:8799/api/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin123"}' | grep -q token
+          curl -sf -X POST http://127.0.0.1:8799/api/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"sea-smoke-test-passphrase"}' | grep -q token
           curl -sf -o /dev/null -w 'web panel → HTTP %{http_code}\n' http://127.0.0.1:8799/
           kill "$(cat /tmp/sea-test.pid)"
 

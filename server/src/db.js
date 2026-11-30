@@ -6,6 +6,7 @@
 const path = require('path');
 const fs = require('fs');
 const { passwords } = require('./password-hasher');
+const { passwordPolicyError } = require('./password-policy');
 const { DatabaseSync } = require('node:sqlite');
 const { APP_HOME } = require('./paths');
 const { createTokenSecretProvider } = require('./token-secret');
@@ -154,15 +155,31 @@ if (!connectionsSchema.includes("'ssh'") || !connectionsSchema.includes("'sftp'"
 const getTokenSecret = createTokenSecretProvider({ dataDir: DATA_DIR });
 
 /* ---------- Первичное наполнение: учётная запись администратора ---------- */
+// Provisioning primitive for the future local setup wizard. This does not
+// listen on the network or consume secrets from command-line arguments.
+// Existing databases are never modified, including during a concurrent setup.
+async function provisionInitialAdmin(password) {
+  if (db.prepare('SELECT 1 FROM users LIMIT 1').get()) return { created: false };
+  const policyError = passwordPolicyError(password, 'admin');
+  if (policyError) { const error = new Error(policyError); error.code = 'INITIAL_PASSWORD_POLICY'; throw error; }
+  const hash = await passwords.hash(password);
+  const result = db.prepare(`INSERT INTO users (username, full_name, password_hash, role, must_change_password)
+    SELECT ?, ?, ?, 'admin', 0 WHERE NOT EXISTS (SELECT 1 FROM users)`).run('admin', 'Администратор', hash);
+  return { created: result.changes === 1 };
+}
+
 async function seedDefaultAdmin() {
   if (db.prepare('SELECT 1 FROM users LIMIT 1').get()) return null;
-  const password = process.env.RDP_MANAGER_ADMIN_PASSWORD || 'admin123';
+  const password = process.env.RDP_MANAGER_ADMIN_PASSWORD;
+  if (!password) { const error = new Error('Initial administrator setup required'); error.code = 'INITIAL_SETUP_REQUIRED'; throw error; }
+  const policyError = passwordPolicyError(password, 'admin');
+  if (policyError) { const error = new Error('Initial administrator password does not meet policy'); error.code = 'INITIAL_PASSWORD_POLICY'; throw error; }
   const hash = await passwords.hash(password);
   // Recheck inside the INSERT itself: another process may have created a
   // user while the asynchronous hash was being derived. Never overwrite it.
   const result = db.prepare(`INSERT INTO users (username, full_name, password_hash, role, must_change_password)
     SELECT ?, ?, ?, 'admin', 1 WHERE NOT EXISTS (SELECT 1 FROM users)`).run('admin', 'Администратор', hash);
-  return result.changes ? { username: 'admin', usesDefaultPassword: password === 'admin123' } : null;
+  return result.changes ? { username: 'admin' } : null;
 }
 
-module.exports = { db, DATA_DIR, getTokenSecret, seedDefaultAdmin };
+module.exports = { db, DATA_DIR, getTokenSecret, seedDefaultAdmin, provisionInitialAdmin };

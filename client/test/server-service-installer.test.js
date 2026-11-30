@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 
-const script = fs.readFileSync(path.join(__dirname, '../build/installer.nsh'), 'utf8');
+const script = fs.readFileSync(path.join(__dirname, '../installer/installer.nsh'), 'utf8');
 test('installer checks and stops an existing service before replacing its executable', () => {
   const prepare = script.indexOf('nsExec::ExecToStack', script.indexOf('prepare-server-service.ps1'));
   const overwrite = script.indexOf('File "${RDP_SERVER_PAYLOAD}\\rdp-manager-server.exe"');
@@ -44,4 +44,33 @@ test('upgrades retain service registration; component removal remains explicit',
   assert.doesNotMatch(upgrade, /RDPManagerServer\.exe" uninstall/);
   assert.match(uninstall.slice(uninstall.indexOf('${ElseIfNot} ${isUpdated}')), /RDPManagerServer\.exe" uninstall/);
   assert.match(script, /remove-server-service\.ps1/);
+});
+
+test('initial server setup occurs after data migration and before registration or starting the service', () => {
+  const call = script.indexOf('-File "$PLUGINSDIR\\initial-server-setup.ps1"');
+  const migration = script.indexOf('CopyFiles /SILENT "$RdpPreviousDataDirectory\\*.*"');
+  const registration = script.indexOf('-File "$PLUGINSDIR\\register-server-service.ps1"');
+  const start = script.indexOf('RDPManagerServer.exe" start');
+  assert.ok(migration < call && call < registration && registration < start);
+  assert.match(script.slice(call, registration), /\$\{If\} \$0 != 0[\s\S]*?Abort/);
+  const setup = fs.readFileSync(path.join(__dirname, '../installer/initial-server-setup.ps1'), 'utf8');
+  assert.match(setup, /RedirectStandardInput = \$true/);
+  assert.match(setup, /StandardInput\.BaseStream\.Write/);
+  assert.match(setup, /RDP_SETUP_SILENT/);
+  assert.match(setup, /UseSystemPasswordChar = \$true/g);
+  assert.doesNotMatch(setup, /Arguments\s*=\s*\$password/);
+});
+
+test('Windows setup PowerShell script parses on Windows PowerShell', { skip: process.platform !== 'win32' }, () => {
+  const target = path.join(__dirname, '../installer/initial-server-setup.ps1').replace(/'/g, "''");
+  const command = `$errors = $null; $tokens = $null; [System.Management.Automation.Language.Parser]::ParseFile('${target}', [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 }`;
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+
+test('electron-builder uses the persisted installer sources', () => {
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
+  assert.equal(config.build.nsis.include, 'installer/installer.nsh');
+  assert.match(script, /\$\{BUILD_RESOURCES_DIR\}\\\.\.\\installer\\initial-server-setup\.ps1/);
 });

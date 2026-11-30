@@ -5,11 +5,22 @@
  *   RDP_MANAGER_DATA          — каталог для базы данных и ключа (по умолчанию <домашний каталог приложения>/data)
  *   RDP_MANAGER_HOME          — «домашний» каталог приложения (web/, data/). Для однофайловой сборки определяется автоматически
  *   RDP_MANAGER_SECRET        — секрет подписи токенов (по умолчанию генерируется в data/secret.key)
- *   RDP_MANAGER_ADMIN_PASSWORD — пароль учётной записи admin при первом запуске (по умолчанию admin123)
+ *   RDP_MANAGER_ADMIN_PASSWORD — опциональный пароль admin для автоматизированного первого запуска
  *   RDP_MANAGER_TLS_CERT / RDP_MANAGER_TLS_KEY — PEM-сертификат и закрытый ключ для HTTPS/WSS
  *   RDP_MANAGER_MAX_RDP_SESSIONS — максимальное число RDP WebSocket-сессий на пользователя (по умолчанию 20)
  *   RDP_MANAGER_API_RATE_LIMIT — число HTTP API-запросов на IP за минуту (по умолчанию 300)
  */
+// Installer operations are local-only and do not initialize the HTTP stack.
+const setupArg = process.argv.slice(1).find(arg => ['--initial-setup', '--initial-setup-raw', '--initial-setup-status'].includes(arg));
+if (setupArg) {
+  const setup = require('./initial-setup');
+  const operation = setupArg === '--initial-setup-status' ? setup.runSetupStatus() :
+    setup.runInitialSetup({ raw: setupArg === '--initial-setup-raw' });
+  operation.then(code => { process.exitCode = code; }).catch(() => {
+    console.error('Не удалось выполнить первоначальную настройку.');
+    process.exitCode = 1;
+  });
+} else {
 const http = require('http');
 const https = require('https');
 const path = require('path');
@@ -106,13 +117,19 @@ async function start() {
       console.log('  Создана учётная запись администратора:');
       console.log(`    логин:  ${seededAdmin.username}`);
       console.log('    начальный пароль задан политикой установки; смените его при первом входе.');
-      if (seededAdmin.usesDefaultPassword) console.warn('  ВНИМАНИЕ: используется известный стандартный пароль администратора. Ограничьте сетевой доступ и немедленно смените пароль.');
     }
     console.log('==============================================');
   });
 }
-start().catch(() => {
+start().catch((error) => {
+  if (error.code === 'INITIAL_SETUP_REQUIRED' || error.code === 'INITIAL_PASSWORD_POLICY') {
+    console.error('Для новой базы задайте пароль администратора через мастер установки или локальную первоначальную настройку. Сервер не запущен.');
+    process.exitCode = 1;
+    return;
+  }
   // Do not log the error object: environment-dependent data may be sensitive.
   console.error('Не удалось инициализировать сервер. Проверьте состояние базы и настройки.');
   process.exitCode = 1;
 });
+
+} // normal server startup
