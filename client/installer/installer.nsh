@@ -58,6 +58,9 @@ Var RdpPasswordConfirm
   ; each registered old location before invoking them, including silent upgrades.
   InitPluginsDir
   File /oname=$PLUGINSDIR\check-removal-safety.ps1 "${BUILD_RESOURCES_DIR}\..\installer\check-removal-safety.ps1"
+  File /oname=$PLUGINSDIR\upgrade-service-helper.ps1 "${BUILD_RESOURCES_DIR}\..\installer\upgrade-service-helper.ps1"
+  File /oname=$PLUGINSDIR\prepare-server-service-legacy.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service-legacy.ps1"
+  File /oname=$PLUGINSDIR\prepare-server-service-fixed.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service.ps1"
   System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpPreviousDataDirectory") i .r0'
   ReadRegStr $R3 HKLM "${INSTALL_REGISTRY_KEY}" "InstallLocation"
   ReadRegStr $R4 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
@@ -77,6 +80,18 @@ Var RdpPasswordConfirm
       ${OrIf} $2 != "SAFE"
         ${IfNot} ${Silent}
           MessageBox MB_ICONSTOP "Установка остановлена до удаления старых файлов: данные могут находиться в папке программы или её не удалось проверить. Данные сохранены: $RdpPreviousDataDirectory. Сделайте резервную копию и обратитесь к инструкции."
+        ${EndIf}
+        SetErrorLevel 1
+        Abort
+      ${EndIf}
+      ; Old v1.4.38 uninstaller calls its installed helper. Replace only the
+      ; exact known version so PowerShell can load System.ServiceProcess.
+      nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\upgrade-service-helper.ps1"'
+      Pop $0
+      Pop $1
+      ${If} $0 != 0
+        ${IfNot} ${Silent}
+          MessageBox MB_ICONSTOP "Не удалось подготовить безопасное обновление старой службы. Данные сохранены."
         ${EndIf}
         SetErrorLevel 1
         Abort
@@ -382,8 +397,8 @@ FunctionEnd
     ; The previous uninstaller may have left the service registered. Stop it
     ; before replacing the wrapper/server and refuse an unrelated service name.
     InitPluginsDir
-    File /oname=$PLUGINSDIR\prepare-server-service.ps1 "${BUILD_RESOURCES_DIR}\prepare-server-service.ps1"
-    File /oname=$PLUGINSDIR\register-server-service.ps1 "${BUILD_RESOURCES_DIR}\register-server-service.ps1"
+    File /oname=$PLUGINSDIR\prepare-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service.ps1"
+    File /oname=$PLUGINSDIR\register-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\register-server-service.ps1"
     System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
     !insertmacro RdpInstallStage "Проверка и остановка службы сервера."
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-server-service.ps1"'
@@ -398,8 +413,8 @@ FunctionEnd
     File "${RDP_SERVER_PAYLOAD}\rdp-manager-server.exe"
     File "${RDP_SERVER_PAYLOAD}\RDPManagerServer.exe"
     File "${RDP_SERVER_PAYLOAD}\RDPManagerServer.xml"
-    File "${BUILD_RESOURCES_DIR}\prepare-server-service.ps1"
-    File "${BUILD_RESOURCES_DIR}\configure-server-data.ps1"
+    File "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service.ps1"
+    File "${BUILD_RESOURCES_DIR}\..\installer\configure-server-data.ps1"
     File "${RDP_SERVER_PAYLOAD}\WinSW-LICENSE.txt"
     File "${RDP_SERVER_PAYLOAD}\server-version.txt"
     SetOutPath "$INSTDIR\server\web"
@@ -495,7 +510,7 @@ FunctionEnd
     ; явно снял серверный компонент, удаляем только проверенную службу.
     ${If} $RdpHadServer == "1"
       InitPluginsDir
-      File /oname=$PLUGINSDIR\remove-server-service.ps1 "${BUILD_RESOURCES_DIR}\remove-server-service.ps1"
+      File /oname=$PLUGINSDIR\remove-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\remove-server-service.ps1"
       System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
       nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\remove-server-service.ps1"'
       Pop $0
