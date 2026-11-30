@@ -31,7 +31,7 @@ try {
   if (-not $acl.AreAccessRulesProtected -or $rules.Count -ne 2 -or
       @($expected | Where-Object { $_ -notin $actual }).Count -ne 0 -or
       @($rules | Where-Object { $_.AccessControlType -ne $allow -or $_.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $_.InheritanceFlags -ne $inherit -or $_.PropagationFlags -ne $propagate }).Count -ne 0) {
-    [Console]::Out.WriteLine('EXISTING')
+    throw 'New directory did not receive the required protected ACL'
   } else { [Console]::Out.WriteLine('PROTECTED') }
 } catch {
   [Console]::Error.WriteLine('Cannot safely prepare the server data directory.')
