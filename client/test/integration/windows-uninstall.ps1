@@ -93,6 +93,12 @@ function Install-Server([string]$install, [string]$data) {
   $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
   $svc.Dispose()
 }
+function Start-TestService {
+  Start-Service -Name RDPManagerServer -ErrorAction Stop
+  $svc = Get-Service -Name RDPManagerServer -ErrorAction Stop
+  $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(45))
+  $svc.Dispose()
+}
 function Hash-Data([string]$data) {
   $db = Join-Path $data 'rdp-manager.db'
   if (-not (Test-Path $db)) { throw 'Database missing' }
@@ -109,6 +115,7 @@ try {
   $prepareOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'server\prepare-server-service.ps1') 2>&1
   if ($LASTEXITCODE -ne 0) { throw "Preflight service stop failed: $prepareOutput" }
   # Remove only the server component through a real silent update first.
+  Start-TestService
   $script:phase = 'remove server component'
   Write-Host '::notice::Windows uninstall phase: remove server component'
   Set-ItemProperty -Path $components -Name ServerInstalled -Value '0'
@@ -159,6 +166,7 @@ try {
   $install = Join-Path $root 'legacy-external-app'; $data = Join-Path $root 'legacy-external-data'
   Init-Data $data; Install-Server $install $data
   $hash = Hash-Data $data; $installer = $newInstaller
+  Start-TestService
   $script:phase = 'upgrade previous release with external data'
   Write-Host '::notice::Windows uninstall phase: upgrade previous release with external data'
   $code = Run-Exe $installer "/S /D=$install"
