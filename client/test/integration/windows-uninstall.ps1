@@ -21,6 +21,10 @@ public static class TestWindows {
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, Callback cb, IntPtr p);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder b, int n);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint command);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 }
 '@
@@ -61,6 +65,63 @@ function Run-Exe([string]$exe, [string]$arguments) {
     throw "Process timed out: $([IO.Path]::GetFileName($exe)); phase=$script:phase"
   }
   return $process.ExitCode
+}
+# Drive the real assisted uninstaller, including its data-preservation message.
+# Only synthetic CI paths and files are involved; no passwords are entered.
+function Run-GuiUninstall([string]$exe, [string]$install, [string]$data, [string]$expectedText) {
+  $process = Start-Process -FilePath $exe -ArgumentList "_?=$install" -PassThru
+  $deadline = [DateTime]::UtcNow.AddSeconds(120)
+  $sawNotice = $false
+  try {
+    while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+      $windows = New-Object 'System.Collections.Generic.List[System.IntPtr]'
+      $collect = [TestWindows+Callback] {
+        param($window, $unused)
+        $id = [uint32]0
+        [void][TestWindows]::GetWindowThreadProcessId($window, [ref]$id)
+        if ($id -eq $process.Id -and [TestWindows]::IsWindowVisible($window)) { $windows.Add($window) }
+        return $true
+      }
+      [void][TestWindows]::EnumWindows($collect, [IntPtr]::Zero)
+      $modalFound = $false
+      foreach ($window in $windows) {
+        if ([TestWindows]::GetWindow($window, 4) -eq [IntPtr]::Zero) { continue }
+        $modalFound = $true
+        $parts = New-Object 'System.Collections.Generic.List[string]'
+        $collectText = [TestWindows+Callback] {
+          param($child, $unused)
+          $buffer = New-Object System.Text.StringBuilder 2048
+          [void][TestWindows]::GetWindowText($child, $buffer, $buffer.Capacity)
+          if ($buffer.Length -gt 0) { $parts.Add($buffer.ToString()) }
+          return $true
+        }
+        [void][TestWindows]::EnumChildWindows($window, $collectText, [IntPtr]::Zero)
+        $text = $parts -join ' '
+        if (-not $text.Contains($expectedText) -or -not $text.Contains($data)) { throw "Unexpected uninstall dialog: $text" }
+        $sawNotice = $true
+        $button = [TestWindows]::GetDlgItem($window, 1)
+        if ($button -eq [IntPtr]::Zero) { throw 'Uninstall notice has no OK button' }
+        [void][TestWindows]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+      }
+      if (-not $modalFound) {
+        foreach ($window in $windows) {
+          if (-not [TestWindows]::IsWindowEnabled($window)) { continue }
+          $button = [TestWindows]::GetDlgItem($window, 1)
+          if ($button -ne [IntPtr]::Zero -and [TestWindows]::IsWindowVisible($button) -and [TestWindows]::IsWindowEnabled($button)) {
+            [void][TestWindows]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+          }
+        }
+      }
+      Start-Sleep -Milliseconds 250
+      $process.Refresh()
+    }
+    if (-not $process.HasExited) { throw 'Interactive uninstaller timed out' }
+    if ($process.ExitCode -ne 0) { throw "Interactive uninstaller returned $($process.ExitCode)" }
+    if (-not $sawNotice) { throw 'Interactive uninstaller did not show the data preservation notice' }
+  } finally {
+    if (-not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null }
+    $process.Dispose()
+  }
 }
 function Init-Data([string]$data) {
   New-Item -ItemType Directory -Path $data -Force | Out-Null
@@ -133,8 +194,7 @@ try {
   if (-not (Test-Path (Join-Path $install 'Uninstall RDP Manager.exe'))) { throw 'Refused uninstall removed application' }
   $script:phase = 'uninstall'
   Write-Host '::notice::Windows uninstall phase: uninstall'
-  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"
-  if ($code -ne 0) { throw "External-data uninstaller returned $code" }
+  Run-GuiUninstall (Join-Path $install 'Uninstall RDP Manager.exe') $install $data 'База данных и ключи сохраняются'
   if ((Hash-Data $data) -ne $hash) { throw 'External database changed during uninstall' }
   if (-not (Test-Path (Join-Path $data 'secret.key'))) { throw 'External token key removed' }
   if (Test-Path (Join-Path $install 'RDP Manager.exe')) { throw 'Application executable was not removed' }
@@ -155,8 +215,7 @@ try {
   if ((Hash-Data $data) -ne $hash) { throw 'Database changed during refused upgrade' }
   $script:phase = 'uninstall'
   Write-Host '::notice::Windows uninstall phase: uninstall'
-  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"
-  if ($code -ne 0) { throw "Internal-data uninstaller returned $code" }
+  Run-GuiUninstall (Join-Path $install 'Uninstall RDP Manager.exe') $install $data 'Для защиты базы и ключей папка программы также будет сохранена'
   if ((Hash-Data $data) -ne $hash) { throw 'Internal database changed during uninstall' }
   if (-not (Test-Path (Join-Path $data 'secret.key'))) { throw 'Internal token key removed' }
   if (-not (Test-Path (Join-Path $install 'RDP Manager.exe'))) { throw 'Unsafe app tree should have been retained' }
