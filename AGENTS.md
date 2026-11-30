@@ -49,7 +49,7 @@ client/renderer/*.js  — UI (vanilla, без фреймворка); md.js — �
 client/renderer/ironrdp-entry.mjs — вход IIFE-бандла встроенного RDP (IronRDP WASM, wasm как data:URL)
 client/renderer/vendor/ — генерируется scripts/build-ironrdp.js (в .gitignore, НЕ коммитить; нужен для RDP-в-окне)
 client/renderer/index.html — CSP: script-src 'self' 'wasm-unsafe-eval'; connect-src http: https: ws: wss:
-.github/workflows/    — ci.yml (check+test на каждый push/PR), build.yml (установщики, publish на тегах v*), release.yml (release-please)
+.github/workflows/    — ci.yml (check+test на каждый push/PR), build.yml (установщики на PR в main, теги v* и вручную; publish на тегах v*), release.yml (release-please)
 release-please-config.json / .release-please-manifest.json — конфигурация Release Please; в этом репозитории PR выпускается вручную из-за ограничений прав токена
 ```
 
@@ -99,5 +99,5 @@ release-please-config.json / .release-please-manifest.json — конфигур�
 2. Conventional Commit (`feat(server): …` / `fix(client): …`).
 3. Для заметных изменений добавьте запись в `CHANGELOG.md` в секцию Unreleased; перед релизом версию и историю синхронизирует отдельный release PR.
 4. Обновите этот файл и `README.md`, если менялась архитектура/команды/релизный процесс.
-5. Push → GitHub Actions (ci + build) отработает автоматически; для выпуска версии используйте ручной release PR, после его мержа отправьте тег `v*` и проверьте assets через `gh release view`.
+5. Push запускает CI; полный Build запускается для PR в main, тега v* или вручную через Actions. Для выпуска используйте ручной release PR, после его мержа создайте тег `v*` и проверьте assets через `gh release view`.
 6. Никогда не пушьте в `main` напрямую без ревью (кроме экстренных случаев), не коммитьте `server/data/`, не ломайте CSP.
