@@ -40,7 +40,11 @@ while time.time() < deadline and p.poll() is None:
         buf += data; pending += data
         if responses and b': ' in pending:
             os.write(master, responses.pop(0)); pending = b''
-if p.poll() is None: p.kill(); p.wait(); sys.exit(8)
+# PTY can report EIO as soon as the slave closes, before the child has been
+# reaped. Wait for its actual exit instead of killing a successful installer.
+if p.poll() is None:
+    try: p.wait(timeout=5)
+    except subprocess.TimeoutExpired: p.kill(); p.wait(); sys.exit(8)
 try:
     while select.select([master], [], [], 0)[0]: buf += os.read(master, 65536)
 except OSError: pass
