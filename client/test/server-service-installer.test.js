@@ -42,7 +42,7 @@ test('upgrades retain service registration; component removal remains explicit',
   const upgrade = uninstall.slice(uninstall.indexOf('${If} ${isUpdated}'), uninstall.indexOf('${ElseIfNot} ${isUpdated}'));
   assert.match(upgrade, /prepare-server-service\.ps1/);
   assert.doesNotMatch(upgrade, /RDPManagerServer\.exe" uninstall/);
-  assert.match(uninstall.slice(uninstall.indexOf('${ElseIfNot} ${isUpdated}')), /RDPManagerServer\.exe" uninstall/);
+  assert.match(uninstall.slice(uninstall.indexOf('${ElseIfNot} ${isUpdated}')), /remove-server-service\.ps1/);
   assert.match(script, /remove-server-service\.ps1/);
 });
 

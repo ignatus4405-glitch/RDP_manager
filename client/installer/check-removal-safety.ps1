@@ -54,16 +54,21 @@ public static class RdpPhysicalPath {
   # The service XML may have been edited independently of the registry. Never
   # trust a single location if the two disagree or the XML cannot be parsed.
   $serviceXml = Join-Path ([IO.Path]::GetFullPath($env:RDP_INSTALL_DIR)) 'server\RDPManagerServer.xml'
-  if ([IO.File]::Exists($serviceXml)) {
+  $xmlItem = $null
+  try { $xmlItem = Get-Item -LiteralPath $serviceXml -Force -ErrorAction Stop }
+  catch [System.Management.Automation.ItemNotFoundException] { }
+  if ($null -ne $xmlItem) {
     $xml = New-Object System.Xml.XmlDocument
     $xml.XmlResolver = $null
     $xml.Load($serviceXml)
-    $entry = $xml.SelectSingleNode('/service/env[@name="RDP_MANAGER_DATA"]')
-    if (-not $entry) { throw 'Service data directory missing in XML' }
-    $xmlPath = [Environment]::ExpandEnvironmentVariables($entry.GetAttribute('value'))
+    $entries = @($xml.SelectNodes('/service/env[@name="RDP_MANAGER_DATA"]'))
+    if ($entries.Count -ne 1) { throw 'Service data directory missing or ambiguous in XML' }
+    $xmlPath = [Environment]::ExpandEnvironmentVariables($entries[0].GetAttribute('value'))
     if (-not $xmlPath -or $xmlPath.Contains('%')) { throw 'Cannot resolve service data path' }
     $actual = Normalize-SafePath $xmlPath
     if (-not $actual.Equals($data, [StringComparison]::OrdinalIgnoreCase)) { throw 'Service and registry data paths differ' }
+  } elseif ([IO.File]::Exists((Join-Path (Split-Path -Parent $serviceXml) 'RDPManagerServer.exe'))) {
+    throw 'Service executable exists without its configuration'
   }
   $cmp = [StringComparison]::OrdinalIgnoreCase
   if ($data.Equals($install, $cmp) -or $data.StartsWith($install + '\', $cmp) -or $install.StartsWith($data + '\', $cmp)) { throw 'Paths overlap' }

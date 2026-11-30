@@ -38,8 +38,8 @@ Var RdpPasswordConfirm
 
 ; Silent updates must never block on an invisible error dialog.
 !macro RdpInstallError MESSAGE
-  SetErrorLevel 1
   ${If} ${Silent}
+    SetErrorLevel 1
     DetailPrint "${MESSAGE}"
   ${Else}
     MessageBox MB_ICONSTOP "${MESSAGE}"
@@ -612,8 +612,16 @@ FunctionEnd
     ${EndIf}
   ${ElseIfNot} ${isUpdated}
     ${If} ${FileExists} "$INSTDIR\server\RDPManagerServer.exe"
-      ExecWait '"$INSTDIR\server\RDPManagerServer.exe" stop' $0
-      ExecWait '"$INSTDIR\server\RDPManagerServer.exe" uninstall' $0
+      ; Verify the registered executable before stopping/removing the service.
+      File /oname=$PLUGINSDIR\remove-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\remove-server-service.ps1"
+      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
+      nsExec::ExecToStack /TIMEOUT=120000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\remove-server-service.ps1"'
+      Pop $0
+      Pop $1
+      ${If} $0 != 0
+        !insertmacro RdpInstallError "Не удалось безопасно удалить службу RDP Manager Server (код $0). Данные сохранены."
+        Abort
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   ExecWait 'netsh advfirewall firewall delete rule name="${RDP_FIREWALL_RULE}"' $0

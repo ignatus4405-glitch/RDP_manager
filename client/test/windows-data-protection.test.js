@@ -42,7 +42,12 @@ test('path preflight refuses overlap and reparse points, allows separate fixed d
   assert.equal(check(install, data), 'KEEP');
   fs.writeFileSync(xml, '<broken>');
   assert.equal(check(install, data), 'KEEP');
+  fs.writeFileSync(xml, `<service><env name="RDP_MANAGER_DATA" value="${safeXmlPath}" /><env name="RDP_MANAGER_DATA" value="${safeXmlPath}" /></service>`);
+  assert.equal(check(install, data), 'KEEP');
   fs.unlinkSync(xml);
+  const wrapper = path.join(serviceDir, 'RDPManagerServer.exe'); fs.writeFileSync(wrapper, 'test');
+  assert.equal(check(install, data), 'KEEP');
+  fs.unlinkSync(wrapper);
   assert.equal(check(install, path.join(install, 'data')), 'KEEP');
   assert.equal(check(install, dir), 'KEEP');
   assert.equal(check(install, install), 'KEEP');
