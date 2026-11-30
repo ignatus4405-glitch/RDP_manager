@@ -67,6 +67,7 @@ test('an existing account of any name prevents initial provisioning', t => {
 
 test('multiple processes cannot overwrite the winner of initial provisioning', async t => {
   const { fork } = require('node:child_process');
+  const { workerResult, workerReady } = require('./helpers/worker-result');
   const { DatabaseSync } = require('node:sqlite');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-provision-race-'));
   t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
@@ -74,10 +75,10 @@ test('multiple processes cannot overwrite the winner of initial provisioning', a
   assert.equal(init.status, 0, init.stderr);
   const workers = Array.from({length:4}, () => fork(path.join(__dirname, 'fixtures/provision-worker.js'), [], {env:{...process.env, RDP_MANAGER_DATA:dir}, stdio:['ignore','ignore','pipe','ipc']}));
   t.after(() => workers.forEach(w => { if (w.exitCode === null) w.kill(); }));
-  await Promise.all(workers.map(w => new Promise((resolve, reject) => { w.once('message', resolve); w.once('error', reject); w.once('exit', code => reject(new Error(`early exit ${code}`))); })));
-  const completed = workers.map(w => new Promise((resolve, reject) => { let result; w.on('message', msg => { result = msg.result; }); w.once('error', reject); w.once('exit', code => code === 0 ? resolve(result) : reject(new Error(`exit ${code}`))); }));
+  const completed = workers.map(workerResult);
+  await Promise.all(workers.map(workerReady));
   workers.forEach((w, i) => w.send(`unique provisioning password ${i}`));
-  const results = await Promise.all(completed);
+  const results = (await Promise.all(completed)).map(message => message.result);
   assert.equal(results.filter(r => r.created).length, 1);
   const db = new DatabaseSync(path.join(dir, 'rdp-manager.db'));
   try { assert.equal(db.prepare('SELECT COUNT(*) n FROM users').get().n, 1); } finally { db.close(); }

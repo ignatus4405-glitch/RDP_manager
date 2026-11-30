@@ -41,17 +41,14 @@ test('credential endpoints accept TLS or direct loopback only, not forwarded HTT
 
 test('concurrent secret-key creators encrypt using the same complete key', async (t) => {
   const { fork } = require('node:child_process');
+  const { workerResult, workerReady } = require('./helpers/worker-result');
   const crypto = require('node:crypto');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-connection-key-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const children = Array.from({ length: 6 }, () => fork(path.join(__dirname, 'fixtures/connection-key-worker.js'), [dir], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }));
   t.after(() => { for (const child of children) if (child.exitCode === null) child.kill(); });
-  const results = children.map((child) => new Promise((resolve, reject) => {
-    let value;
-    child.on('message', (msg) => { if (msg !== 'ready') value = msg; });
-    child.once('error', reject); child.once('exit', (code) => code === 0 && value ? resolve(value) : reject(new Error(`worker exited ${code}`)));
-  }));
-  await Promise.all(children.map((child) => new Promise((resolve, reject) => { child.once('message', resolve); child.once('error', reject); })));
+  const results = children.map(workerResult);
+  await Promise.all(children.map(workerReady));
   for (const child of children) child.send('go');
   const values = await Promise.all(results); const key = fs.readFileSync(path.join(dir, 'connection-secrets.key'));
   assert.equal(key.length, 32);
