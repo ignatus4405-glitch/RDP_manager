@@ -89,6 +89,22 @@ jobs:
           node --test client/test/windows-setup-sea.test.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Проверка прототипа NSIS stdin-моста с Windows SEA
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual C++ build tools not found' }
+          $envscript = Join-Path $vs 'VC\Auxiliary\Build\vcvars32.bat'
+          $data = Join-Path $env:RUNNER_TEMP 'rdp-bridge-test-data'
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          $exe = (Resolve-Path 'server/dist/rdp-manager-server.exe').Path
+          New-Item -ItemType Directory -Path 'client/build/nsis-plugins' -Force | Out-Null
+          $dll = Join-Path (Resolve-Path 'client/build/nsis-plugins').Path 'rdpsetup.dll'
+          $test = Join-Path $env:RUNNER_TEMP 'rdpsetup-test.exe'
+          cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 /LD client\installer\native\setup-bridge.cpp /Fe:`"$dll`" && cl /nologo /EHsc /std:c++17 client\installer\native\setup-bridge-test.cpp /Fe:`"$test`" && `"$test`" `"$dll`" `"$exe`" `"$data`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Сборка установщика (electron-builder, без публикации)
         shell: bash
         env:
@@ -101,6 +117,32 @@ jobs:
             tail -n 60 dist.log
             exit 1
           }
+
+      - name: Проверка NSIS-плагина с настоящим SEA
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+          $tool = node -e "require('app-builder-lib/out/toolsets/windows').getMakeNsisPath().then(x => console.log(JSON.stringify(x))).catch(e => { console.error(e); process.exit(1) })" | ConvertFrom-Json
+          if (-not $tool.path) { throw 'makensis not found' }
+          $compiler = $tool.path
+          if ($tool.env.NSISDIR) { $env:NSISDIR = $tool.env.NSISDIR }
+          $pluginDir = (Resolve-Path 'client/build/nsis-plugins').Path
+          $testExe = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-test.exe'
+          $env:RDP_BRIDGE_TEST_DATA = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-data'
+          $env:RDP_BRIDGE_TEST_EXE = (Resolve-Path 'server/dist/rdp-manager-server.exe').Path
+          $compilerOutput = & $compiler "/DTEST_OUTPUT=$testExe" "/DTEST_PLUGIN_DIR=$pluginDir" 'client/test/fixtures/setup-bridge.nsi' 2>&1
+          $compileCode = $LASTEXITCODE
+          $compilerOutput | ForEach-Object { Write-Host $_ }
+          if ($compileCode -ne 0) { $compilerOutput | Select-Object -Last 15 | ForEach-Object { Write-Host "::error::$($_.ToString().Replace('%', '%25'))" }; throw "makensis exited $compileCode" }
+          $process = Start-Process -FilePath $testExe -Wait -PassThru
+          if ($process.ExitCode -ne 0) { Write-Host "::error::NSIS bridge test returned $($process.ExitCode)"; exit 1 }
+          $verify = node client/test/verify-windows-bridge.js 2>&1
+          $verifyCode = $LASTEXITCODE
+          $verify | ForEach-Object { Write-Host $_ }
+          if ($verifyCode -ne 0) { $verify | Select-Object -First 20 | ForEach-Object { Write-Host "::error::$($_.ToString().Replace('%', '%25'))" }; exit $verifyCode }
+
+          } catch { Write-Host "::error::NSIS test: $($_.Exception.Message)"; exit 1 }
 
       - name: Журнал неудачной сборки Windows/Linux
         if: failure()

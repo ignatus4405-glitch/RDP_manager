@@ -46,22 +46,21 @@ test('upgrades retain service registration; component removal remains explicit',
   assert.match(script, /remove-server-service\.ps1/);
 });
 
-test('initial server setup occurs after data migration and before registration or starting the service', () => {
-  const call = script.indexOf('-File "$PLUGINSDIR\\initial-server-setup.ps1"');
+test('native installer page and stdin bridge initialise after migration and before service registration', () => {
+  const status = script.indexOf('rdpsetup::Run "--initial-setup-status"');
+  const provision = script.indexOf('rdpsetup::Run "--initial-setup-raw"');
   const migration = script.indexOf('CopyFiles /SILENT "$RdpPreviousDataDirectory\\*.*"');
   const registration = script.indexOf('-File "$PLUGINSDIR\\register-server-service.ps1"');
-  const start = script.indexOf('RDPManagerServer.exe" start');
-  assert.ok(migration < call && call < registration && registration < start);
-  assert.match(script.slice(call, registration), /\$\{If\} \$0 != 0[\s\S]*?Abort/);
-  const setup = fs.readFileSync(path.join(__dirname, '../installer/initial-server-setup.ps1'), 'utf8');
-  const bridge = fs.readFileSync(path.join(__dirname, '../installer/setup-process.ps1'), 'utf8');
-  assert.match(bridge, /RedirectStandardInput = \$true/);
-  assert.match(bridge, /StandardInput\.BaseStream\.Write/);
-  assert.match(script, /File \/oname=\$PLUGINSDIR\\setup-process\.ps1/);
-  assert.match(setup, /Join-Path \$PSScriptRoot 'setup-process\.ps1'/);
-  assert.match(setup, /RDP_SETUP_SILENT/);
-  assert.match(setup, /UseSystemPasswordChar = \$true/g);
-  assert.doesNotMatch(bridge, /Arguments\s*=\s*\$password/);
+  assert.ok(migration < status && status < provision && provision < registration);
+  assert.match(script, /Page custom RdpPasswordPageCreate RdpPasswordPageLeave/);
+  assert.match(script, /NSD_CreatePassword/g);
+  assert.match(script, /StrCmpS \$RdpAdminPassword \$0/);
+  assert.match(script.slice(status, registration), /StrCpy \$RdpAdminPassword ""/);
+  assert.doesNotMatch(script.slice(status, registration), /initial-server-setup\.ps1/);
+  const native = fs.readFileSync(path.join(__dirname, '../installer/native/setup-bridge.cpp'), 'utf8');
+  assert.match(native, /CreatePipe/); assert.match(native, /PROC_THREAD_ATTRIBUTE_HANDLE_LIST/);
+  assert.match(native, /WriteFile\(writer\.value/); assert.match(native, /WaitForSingleObject\(process\.value, 60000\)/);
+  assert.doesNotMatch(native, /command\s*=.*password/);
 });
 
 test('Windows setup PowerShell script parses on Windows PowerShell', { skip: process.platform !== 'win32' }, () => {
@@ -76,14 +75,14 @@ test('Windows setup PowerShell script parses on Windows PowerShell', { skip: pro
 test('electron-builder uses the persisted installer sources', () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
   assert.equal(config.build.nsis.include, 'installer/installer.nsh');
-  assert.match(script, /\$\{BUILD_RESOURCES_DIR\}\\\.\.\\installer\\initial-server-setup\.ps1/);
+  assert.match(script, /!addplugindir .*nsis-plugins/);
 });
 
 test('installer shows fixed diagnostic stages without printing child output or credentials', () => {
   const custom = script.slice(script.indexOf('!macro customInstall\n'), script.indexOf('!macro customUnInstall'));
   assert.match(script, /!macro customHeader[\s\S]*?ShowInstDetails show[\s\S]*?!macroend/);
   assert.match(custom, /SetDetailsView show/);
-  for (const marker of ['Начало настройки компонентов', 'Проверка и перенос старого сервера', 'Проверка и остановка службы', 'Копирование файлов серверного компонента', 'Первоначальная настройка администратора', 'Регистрация службы сервера', 'брандмауэра и запуск службы']) {
+  for (const marker of ['Начало настройки компонентов', 'Проверка и перенос старого сервера', 'Проверка и остановка службы', 'Копирование файлов серверного компонента', 'Проверка первоначальной настройки базы', 'Первоначальная настройка администратора', 'Регистрация службы сервера', 'брандмауэра и запуск службы']) {
     assert.ok(custom.includes(marker), marker);
   }
   const stages = [...custom.matchAll(/!insertmacro RdpInstallStage "([^"]+)"/g)].map(m => m[1]);
