@@ -4,6 +4,7 @@
 !include "nsDialogs.nsh"
 !include "StrFunc.nsh"
 !ifndef BUILD_UNINSTALLER
+!addplugindir "${BUILD_RESOURCES_DIR}\nsis-plugins"
 ${StrStr}
 !endif
 
@@ -27,6 +28,9 @@ Var RdpPreviousDataDirectory
 Var RdpHadServer
 Var RdpDataDirectoryInput
 Var RdpBrowseDataButton
+Var RdpAdminPassword
+Var RdpPasswordInput
+Var RdpPasswordConfirm
 !endif
 
 ; Override electron-builder's ShowInstDetails nevershow so the fixed stage
@@ -74,6 +78,7 @@ Var RdpBrowseDataButton
 !macro customPageAfterChangeDir
   ; Экран выбора компонентов и каталога базы должен предшествовать распаковке/установке файлов.
   Page custom RdpComponentsPageCreate RdpComponentsPageLeave
+  Page custom RdpPasswordPageCreate RdpPasswordPageLeave
 !macroend
 
 !ifndef BUILD_UNINSTALLER
@@ -125,6 +130,60 @@ Function RdpComponentsPageCreate
   ${EndIf}
 
   nsDialogs::Show
+FunctionEnd
+
+; The page is part of the installer, not a child-process window. Existing
+; databases are checked after migration; entering a password never resets them.
+Function RdpPasswordPageCreate
+  StrCpy $RdpAdminPassword ""
+  ${If} $RdpInstallServer != "1"
+  ${OrIf} ${Silent}
+    Abort
+  ${EndIf}
+  GetDlgItem $0 $HWNDPARENT 1037
+  SendMessage $0 0x000C 0 "STR:Пароль администратора сервера"
+  GetDlgItem $0 $HWNDPARENT 1038
+  SendMessage $0 0x000C 0 "STR:Первоначальная настройка учётной записи admin."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 28u "Для новой базы задайте пароль admin (не менее 12 символов). Для существующей базы пароль не меняется."
+  Pop $0
+  ${NSD_CreateLabel} 0 33u 100% 12u "Пароль:"
+  Pop $0
+  ${NSD_CreatePassword} 0 46u 100% 14u ""
+  Pop $RdpPasswordInput
+  ${NSD_CreateLabel} 0 68u 100% 12u "Повторите пароль:"
+  Pop $0
+  ${NSD_CreatePassword} 0 81u 100% 14u ""
+  Pop $RdpPasswordConfirm
+  ${NSD_CreateLabel} 0 107u 100% 25u "При обновлении существующей базы можно оставить поля пустыми."
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function RdpPasswordPageLeave
+  ${NSD_GetText} $RdpPasswordInput $RdpAdminPassword
+  ${NSD_GetText} $RdpPasswordConfirm $0
+  StrCmpS $RdpAdminPassword $0 rdp_password_match
+  StrCpy $RdpAdminPassword ""
+  StrCpy $0 ""
+  MessageBox MB_ICONSTOP "Пароли не совпадают."
+  Abort
+  rdp_password_match:
+  StrCpy $0 ""
+  ${If} $RdpAdminPassword != ""
+    StrLen $0 $RdpAdminPassword
+    ${If} $0 < 12
+      StrCpy $RdpAdminPassword ""
+      MessageBox MB_ICONSTOP "Пароль должен содержать не менее 12 символов."
+      Abort
+    ${EndIf}
+  ${EndIf}
+  ${NSD_SetText} $RdpPasswordInput ""
+  ${NSD_SetText} $RdpPasswordConfirm ""
 FunctionEnd
 
 Function RdpBrowseForDataDirectory
@@ -301,20 +360,30 @@ FunctionEnd
       Abort
     ${EndIf}
 
-    ; Первоначальный пароль задаётся до регистрации и запуска службы.
-    File /oname=$PLUGINSDIR\initial-server-setup.ps1 "${BUILD_RESOURCES_DIR}\..\installer\initial-server-setup.ps1"
-    File /oname=$PLUGINSDIR\setup-process.ps1 "${BUILD_RESOURCES_DIR}\..\installer\setup-process.ps1"
-    ${If} ${Silent}
-      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_SETUP_SILENT", w "1") i .r0'
-    ${Else}
-      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_SETUP_SILENT", w "0") i .r0'
-    ${EndIf}
-    !insertmacro RdpInstallStage "Первоначальная настройка администратора: может открыться окно пароля."
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\initial-server-setup.ps1"'
+    ; Check after migration so existing users are never reset. The native bridge
+    ; passes the password only through an anonymous stdin pipe, not argv/files.
+    System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_MANAGER_DATA", w "$RdpDataDirectory") i .r0'
+    !insertmacro RdpInstallStage "Проверка первоначальной настройки базы."
+    rdpsetup::Run "--initial-setup-status" "$INSTDIR\server\rdp-manager-server.exe" ""
     Pop $0
-    Pop $1
-    ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Первоначальная настройка администратора не завершена; служба не запущена. Для новой базы запустите установщик с графическим интерфейсом."
+    ${If} $0 == "2"
+      ${If} $RdpAdminPassword == ""
+        MessageBox MB_ICONSTOP "Для новой базы требуется пароль admin. Запустите установщик с интерфейсом и задайте пароль на странице настройки."
+        Abort
+      ${EndIf}
+      !insertmacro RdpInstallStage "Первоначальная настройка администратора."
+      rdpsetup::Run "--initial-setup-raw" "$INSTDIR\server\rdp-manager-server.exe" "$RdpAdminPassword"
+      Pop $0
+      StrCpy $RdpAdminPassword ""
+      ${If} $0 == "3"
+        MessageBox MB_ICONSTOP "Пароль не соответствует политике безопасности. Выберите другой пароль и повторите установку; база и ключи сохраняются."
+        Abort
+      ${EndIf}
+    ${Else}
+      StrCpy $RdpAdminPassword ""
+    ${EndIf}
+    ${If} $0 != "0"
+      MessageBox MB_ICONSTOP "Не удалось завершить первоначальную настройку (результат $0). Служба не запущена; данные сохранены."
       Abort
     ${EndIf}
 

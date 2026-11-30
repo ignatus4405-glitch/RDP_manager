@@ -9,3 +9,5 @@ client/build/server-payload/
 client/build/WinSW-*-x64.exe
 
 client/build/rdp-virtual-clipboard.exe
+
+client/build/nsis-plugins/

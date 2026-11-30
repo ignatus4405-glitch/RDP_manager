@@ -99,7 +99,8 @@ jobs:
           $data = Join-Path $env:RUNNER_TEMP 'rdp-bridge-test-data'
           New-Item -ItemType Directory -Path $data -Force | Out-Null
           $exe = (Resolve-Path 'server/dist/rdp-manager-server.exe').Path
-          $dll = Join-Path $env:RUNNER_TEMP 'rdpsetup.dll'
+          New-Item -ItemType Directory -Path 'client/build/nsis-plugins' -Force | Out-Null
+          $dll = Join-Path (Resolve-Path 'client/build/nsis-plugins').Path 'rdpsetup.dll'
           $test = Join-Path $env:RUNNER_TEMP 'rdpsetup-test.exe'
           cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 /LD client\installer\native\setup-bridge.cpp /Fe:`"$dll`" && cl /nologo /EHsc /std:c++17 client\installer\native\setup-bridge-test.cpp /Fe:`"$test`" && `"$test`" `"$dll`" `"$exe`" `"$data`""
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
