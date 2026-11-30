@@ -35,7 +35,7 @@ function Run-Exe([string]$exe, [string]$arguments) {
     }
     foreach ($id in $ids) {
       $item = $all | Where-Object { $_.ProcessId -eq $id } | Select-Object -First 1
-      if ($item) { Write-Host "::error::Timed-out process tree: id=$id name=$($item.Name) parent=$($item.ParentProcessId)" }
+      if ($item) { Write-Host "::error::Timed-out process tree: id=$id name=$($item.Name) parent=$($item.ParentProcessId) command=$($item.CommandLine)" }
     }
     $callback = [TestWindows+Callback] {
       param($window, $unused)
@@ -105,6 +105,9 @@ try {
   $install = Join-Path $root 'external-app'; $data = Join-Path $root 'external-data'
   Init-Data $data; Install-Server $install $data
   $hash = Hash-Data $data
+  $env:RDP_INSTALL_DIR = $install
+  $prepareOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'server\prepare-server-service.ps1') 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "Preflight service stop failed: $prepareOutput" }
   # Remove only the server component through a real silent update first.
   $script:phase = 'remove server component'
   Write-Host '::notice::Windows uninstall phase: remove server component'
