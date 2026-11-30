@@ -329,7 +329,7 @@ FunctionEnd
     File /oname=$PLUGINSDIR\prepare-data-directory.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-data-directory.ps1"
     System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpDataDirectory") i .r0'
     !insertmacro RdpInstallStage "Проверка доступа к каталогу данных."
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-data-directory.ps1"'
+    nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-data-directory.ps1"'
     Pop $0
     Pop $1
     ${If} $0 != 0
@@ -351,6 +351,30 @@ FunctionEnd
   ${EndIf}
   ; Переносим старую самостоятельную Windows-установку перед применением выбора компонентов.
   !insertmacro RdpInstallStage "Проверка и перенос старого сервера."
+  ${If} ${FileExists} "${RDP_LEGACY_SERVER}\rdp-manager-server.exe"
+    ; Legacy migration removes selected legacy files and its web directory.
+    ; Refuse it if either data location might overlap that directory.
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\check-removal-safety.ps1 "${BUILD_RESOURCES_DIR}\..\installer\check-removal-safety.ps1"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "${RDP_LEGACY_SERVER}") i .r0'
+    ${ForEach} $R5 0 1 + 1
+      ${If} $R5 == 0
+        StrCpy $R6 $RdpPreviousDataDirectory
+      ${Else}
+        StrCpy $R6 $RdpDataDirectory
+      ${EndIf}
+      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$R6") i .r0'
+      nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+      Pop $0
+      Pop $1
+      StrCpy $2 $1 4
+      ${If} $0 != 0
+      ${OrIf} $2 != "SAFE"
+        MessageBox MB_ICONSTOP "Перенос старого сервера остановлен: расположение данных невозможно безопасно отделить от старой программы. Файлы сохранены: $R6."
+        Abort
+      ${EndIf}
+    ${Next}
+  ${EndIf}
   !insertmacro migrateLegacyServer
   !insertmacro RdpInstallStage "Проверка старого сервера завершена."
   ; electron-builder уже распаковал приложение. Добавляем серверный комплект только по выбору пользователя.

@@ -136,7 +136,25 @@ try {
   if (-not (Test-Path (Join-Path $install 'RDP Manager.exe'))) { throw 'Unsafe app tree should have been retained' }
   for ($i = 0; $i -lt 30 -and (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
   if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Service remained registered' }
-  Write-Host 'Real Windows installer and uninstaller preserved both databases.'
+  # Test the actual v1.4.38 uninstaller, which predates the preservation fix.
+  # It must never be invoked when its app tree contains the existing database.
+  $script:phase = 'previous release install'
+  Write-Host '::notice::Windows uninstall phase: previous release install'
+  $oldInstaller = Join-Path $root 'RDPManager-Setup-1.4.38.exe'
+  Invoke-WebRequest -Uri 'https://github.com/ignatus4405-glitch/RDP_manager/releases/download/v1.4.38/RDPManager-Setup-1.4.38.exe' -OutFile $oldInstaller
+  $newInstaller = $installer; $installer = $oldInstaller
+  $install = Join-Path $root 'legacy-app'; $data = Join-Path $install 'data'
+  Init-Data $data; Install-Server $install $data
+  $hash = Hash-Data $data
+  $installer = $newInstaller
+  $script:phase = 'upgrade from previous uninstaller'
+  Write-Host '::notice::Windows uninstall phase: upgrade from previous uninstaller'
+  $code = Run-Exe $installer "/S /D=$install"
+  if ($code -eq 0) { throw 'Unsafe upgrade from v1.4.38 was not refused' }
+  if ((Hash-Data $data) -ne $hash) { throw 'Previous release data changed during refused upgrade' }
+  if (-not (Test-Path (Join-Path $install 'RDP Manager.exe'))) { throw 'Previous installation was removed' }
+  Write-Host 'Real Windows installer and uninstaller preserved databases and refused unsafe legacy upgrade.'
+
 } finally {
   # Only the explicitly guarded disposable runner service and directory are touched.
   if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) {
