@@ -11,9 +11,43 @@ $regName = 'com.rdpmanager.client'
 foreach ($hive in @('HKLM:', 'HKCU:')) {
   if (Test-Path "$hive\SOFTWARE\$regName") { throw 'Refusing to alter an existing installation' }
 }
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class TestWindows {
+  public delegate bool Callback(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(Callback cb, IntPtr p);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder b, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+}
+'@
 function Run-Exe([string]$exe, [string]$args) {
   $process = Start-Process -FilePath $exe -ArgumentList $args -PassThru
   if (-not $process.WaitForExit(120000)) {
+    $ids = @($process.Id)
+    $all = @(Get-CimInstance Win32_Process)
+    for ($i = 0; $i -lt $ids.Count; $i++) {
+      $children = @($all | Where-Object { $_.ParentProcessId -eq $ids[$i] })
+      foreach ($child in $children) { $ids += $child.ProcessId }
+    }
+    foreach ($id in $ids) {
+      $item = $all | Where-Object { $_.ProcessId -eq $id } | Select-Object -First 1
+      if ($item) { Write-Host "::error::Timed-out process tree: id=$id name=$($item.Name) parent=$($item.ParentProcessId)" }
+    }
+    $callback = [TestWindows+Callback] {
+      param($window, $unused)
+      $id = [uint32]0
+      [void][TestWindows]::GetWindowThreadProcessId($window, [ref]$id)
+      if ([TestWindows]::IsWindowVisible($window) -and $ids -contains $id) {
+        $title = New-Object System.Text.StringBuilder 512
+        [void][TestWindows]::GetWindowText($window, $title, $title.Capacity)
+        Write-Host "::error::Visible test window: pid=$id title=$title"
+      }
+      return $true
+    }
+    [void][TestWindows]::EnumWindows($callback, [IntPtr]::Zero)
     & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
     throw "Process timed out: $([IO.Path]::GetFileName($exe)); phase=$script:phase"
   }
