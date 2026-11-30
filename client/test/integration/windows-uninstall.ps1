@@ -125,6 +125,12 @@ try {
   for ($i = 0; $i -lt 30 -and (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
   if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Server component removal left its service registered' }
   if (Test-Path (Join-Path $install 'server\rdp-manager-server.exe')) { throw 'Server component files were not removed' }
+  $script:phase = 'refuse delete-app-data'
+  Write-Host '::notice::Windows uninstall phase: refuse delete-app-data'
+  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S --delete-app-data _?=$install"
+  if ($code -eq 0) { throw 'Unsafe delete-app-data option was not refused' }
+  if ((Hash-Data $data) -ne $hash) { throw 'Data changed during refused delete-app-data' }
+  if (-not (Test-Path (Join-Path $install 'Uninstall RDP Manager.exe'))) { throw 'Refused uninstall removed application' }
   $script:phase = 'uninstall'
   Write-Host '::notice::Windows uninstall phase: uninstall'
   $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"

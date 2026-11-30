@@ -19,6 +19,7 @@ test('removal keeps data and declines unverified recursive deletion', () => {
   assert.doesNotMatch(uninstall, /Delete "\$RdpDataDirectory\\(?:rdp-manager\.db|secret\.key)/);
   assert.doesNotMatch(uninstall, /MB_YESNO/);
   assert.match(uninstall, /RdpRemovalSafety/);
+  assert.match(uninstall, /GetOptions.*--delete-app-data[\s\S]*?Abort/);
   assert.match(uninstall, /!macro customRemoveFiles[\s\S]*?\$RdpRemovalSafety == "SAFE"[\s\S]*?RMDir \/r "\$INSTDIR"/);
   assert.match(script.slice(script.indexOf('!macro customInit'), script.indexOf('!macro customPageAfterChangeDir')), /check-removal-safety\.ps1/);
 });

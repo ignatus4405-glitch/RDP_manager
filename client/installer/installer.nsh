@@ -571,6 +571,16 @@ FunctionEnd
 !macroend
 
 !macro customUnInstall
+  ; electron-builder also supports --delete-app-data even when disabled in the
+  ; build config. A chosen server data path can be inside that tree; refuse the
+  ; flag before touching the service or allowing any recursive deletion.
+  ClearErrors
+  ${GetParameters} $R0
+  ${GetOptions} $R0 "--delete-app-data" $R1
+  ${IfNot} ${Errors}
+    !insertmacro RdpInstallError "Удаление с параметром --delete-app-data отключено для защиты базы и ключей. Данные не изменены."
+    Abort
+  ${EndIf}
   ; Decide before stopping/removing anything. Fail closed on unknown paths,
   ; junctions, inaccessible trees, or data anywhere inside the install tree.
   ReadRegStr $RdpDataDirectory HKLM "${RDP_COMPONENTS_KEY}" "ServerDataDir"
