@@ -24,8 +24,8 @@ public static class TestWindows {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 }
 '@
-function Run-Exe([string]$exe, [string]$args) {
-  $process = Start-Process -FilePath $exe -ArgumentList $args -PassThru
+function Run-Exe([string]$exe, [string]$arguments) {
+  $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
   if (-not $process.WaitForExit(120000)) {
     $ids = @($process.Id)
     $all = @(Get-CimInstance Win32_Process)
