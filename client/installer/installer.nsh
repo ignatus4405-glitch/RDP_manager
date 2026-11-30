@@ -17,6 +17,7 @@ ${StrStr}
 !define RDP_SERVER_PAYLOAD "${BUILD_RESOURCES_DIR}\server-payload"
 
 Var RdpDataDirectory
+Var RdpRemovalSafety
 !ifndef BUILD_UNINSTALLER
 Var RdpInstallClient
 Var RdpInstallServer
@@ -50,6 +51,36 @@ Var RdpPasswordConfirm
     StrCpy $RdpDataDirectory "${RDP_SERVER_DB}"
   ${EndIf}
   StrCpy $RdpPreviousDataDirectory "$RdpDataDirectory"
+  ; electron-builder invokes the previous uninstaller before customInstall.
+  ; Older uninstallers may recursively delete their install directory, so check
+  ; each registered old location before invoking them, including silent upgrades.
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\check-removal-safety.ps1 "${BUILD_RESOURCES_DIR}\..\installer\check-removal-safety.ps1"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpPreviousDataDirectory") i .r0'
+  ReadRegStr $R3 HKLM "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  ReadRegStr $R4 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  ${ForEach} $R5 0 1 + 1
+    ${If} $R5 == 0
+      StrCpy $R6 $R3
+    ${Else}
+      StrCpy $R6 $R4
+    ${EndIf}
+    ${If} $R6 != ""
+      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$R6") i .r0'
+      nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+      Pop $0
+      Pop $1
+      StrCpy $2 $1 4
+      ${If} $0 != 0
+      ${OrIf} $2 != "SAFE"
+        ${IfNot} ${Silent}
+          MessageBox MB_ICONSTOP "Установка остановлена до удаления старых файлов: данные могут находиться в папке программы или её не удалось проверить. Данные сохранены: $RdpPreviousDataDirectory. Сделайте резервную копию и обратитесь к инструкции."
+        ${EndIf}
+        SetErrorLevel 1
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${Next}
   ReadRegStr $0 HKLM "${RDP_COMPONENTS_KEY}" "ClientInstalled"
   ReadRegStr $1 HKLM "${RDP_COMPONENTS_KEY}" "ServerInstalled"
   StrCpy $RdpHadServer $1
@@ -289,6 +320,33 @@ FunctionEnd
 !macro customInstall
   SetDetailsView show
   !insertmacro RdpInstallStage "Начало настройки компонентов (распаковка приложения завершена)."
+  ${If} $RdpInstallServer == "1"
+    ; Never rewrite permissions on an existing directory. The helper creates a
+    ; new directory with its protected ACL in the same operation.
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\prepare-data-directory.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-data-directory.ps1"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpDataDirectory") i .r0'
+    !insertmacro RdpInstallStage "Проверка доступа к каталогу данных."
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-data-directory.ps1"'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "Не удалось безопасно подготовить каталог данных. Существующие файлы не удалялись."
+      Abort
+    ${EndIf}
+    ${If} $1 == ""
+      MessageBox MB_ICONSTOP "Не удалось проверить каталог данных. Существующие файлы не удалялись."
+      Abort
+    ${EndIf}
+    ; For an existing directory no ACL change is made; the administrator must
+    ; check that the server data is not accessible to untrusted accounts.
+    ${IfNot} ${Silent}
+      ${StrStr} $0 "$1" "EXISTING"
+      ${If} $0 != ""
+        MessageBox MB_ICONEXCLAMATION "Каталог данных уже существует; его права доступа не изменялись.$\r$\nПроверьте, что база и ключи доступны только доверенным администраторам и службе: $RdpDataDirectory"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
   ; Переносим старую самостоятельную Windows-установку перед применением выбора компонентов.
   !insertmacro RdpInstallStage "Проверка и перенос старого сервера."
   !insertmacro migrateLegacyServer
@@ -420,6 +478,9 @@ FunctionEnd
         MessageBox MB_ICONSTOP "Не удалось удалить службу сервера (код $0).$\r$\n$\r$\nПодробности: $1"
         Abort
       ${EndIf}
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONINFORMATION "Серверный компонент удалён. База и ключи сохранены: $RdpPreviousDataDirectory$\r$\nЖурналы сохранены в ${RDP_SERVER_DATA}\logs."
+      ${EndIf}
     ${EndIf}
     ExecWait 'netsh advfirewall firewall delete rule name="${RDP_FIREWALL_RULE}"' $0
   ${EndIf}
@@ -457,6 +518,32 @@ FunctionEnd
 !macroend
 
 !macro customUnInstall
+  ; Decide before stopping/removing anything. Fail closed on unknown paths,
+  ; junctions, inaccessible trees, or data anywhere inside the install tree.
+  ReadRegStr $RdpDataDirectory HKLM "${RDP_COMPONENTS_KEY}" "ServerDataDir"
+  ${If} $RdpDataDirectory == ""
+    StrCpy $RdpDataDirectory "${RDP_SERVER_DB}"
+  ${EndIf}
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\check-removal-safety.ps1 "${BUILD_RESOURCES_DIR}\..\installer\check-removal-safety.ps1"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpDataDirectory") i .r0'
+  nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+  Pop $0
+  Pop $1
+  StrCpy $RdpRemovalSafety "KEEP"
+  ${If} $0 == 0
+    ; Match the whole fixed result, allowing PowerShell's trailing CR/LF.
+    StrCpy $2 $1 4
+    ${If} $2 == "SAFE"
+      StrCpy $RdpRemovalSafety "SAFE"
+    ${EndIf}
+  ${EndIf}
+  ${If} $RdpRemovalSafety != "SAFE"
+  ${AndIf} ${isUpdated}
+    MessageBox MB_ICONSTOP "Обновление остановлено до удаления файлов: каталог данных может находиться внутри папки программы или путь невозможно безопасно проверить. Данные сохранены: $RdpDataDirectory. Создайте резервную копию и обратитесь к инструкции."
+    Abort
+  ${EndIf}
   ; При обновлении останавливаем службу, но не удаляем её регистрацию: открытая
   ; консоль служб иначе удерживает её в состоянии «помечена для удаления».
   ; Новая версия установщика при снятии серверного компонента удалит службу отдельно.
@@ -492,18 +579,35 @@ FunctionEnd
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "RDPManagerServerManager"
 
   ${IfNot} ${Silent}
-    ${If} ${FileExists} "$RdpDataDirectory\rdp-manager.db"
-    ${OrIf} ${FileExists} "${RDP_SERVER_DATA}\logs\server.log"
-      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Удалить файлы базы из $RdpDataDirectory и журналы сервера?$\r$\n$\r$\nНет — сохранить (рекомендуется)." IDNO rdp_keep_server_data
-        ; Никогда не удаляем выбранный пользователем каталог целиком.
-        Delete "$RdpDataDirectory\rdp-manager.db"
-        Delete "$RdpDataDirectory\rdp-manager.db-wal"
-        Delete "$RdpDataDirectory\rdp-manager.db-shm"
-        Delete "$RdpDataDirectory\secret.key"
-        RMDir /r "${RDP_SERVER_DATA}\logs"
-        RMDir "$RdpDataDirectory"
-        DeleteRegValue HKLM "${RDP_COMPONENTS_KEY}" "ServerDataDir"
-      rdp_keep_server_data:
+  ${AndIfNot} ${isUpdated}
+    ${If} $RdpRemovalSafety == "SAFE"
+      MessageBox MB_OK|MB_ICONINFORMATION "База данных и ключи сохраняются: $RdpDataDirectory$\r$\nЖурналы сохраняются в ${RDP_SERVER_DATA}\logs."
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Для защиты базы и ключей папка программы также будет сохранена: $INSTDIR$\r$\nКаталог данных: $RdpDataDirectory$\r$\nПуть невозможно безопасно отделить от файлов программы."
     ${EndIf}
+  ${EndIf}
+!macroend
+
+; Override electron-builder's recursive deletion to protect an overlapping or
+; unverifiable data path. On upgrade retain its atomic rollback behaviour.
+!macro customRemoveFiles
+  ${If} $RdpRemovalSafety == "SAFE"
+    ${If} ${isUpdated}
+      CreateDirectory "$PLUGINSDIR\old-install"
+      Push ""
+      Call un.atomicRMDir
+      Pop $R0
+      ${If} $R0 != 0
+        Push ""
+        Call un.restoreFiles
+        Pop $R0
+        Abort "Не удалось безопасно заменить файлы программы."
+      ${EndIf}
+    ${EndIf}
+    SetOutPath $TEMP
+    RMDir /r "$INSTDIR"
+  ${Else}
+    ; Leave the entire tree intact rather than guessing which files are data.
+    SetOutPath $TEMP
   ${EndIf}
 !macroend
