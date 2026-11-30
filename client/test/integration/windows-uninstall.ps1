@@ -100,8 +100,10 @@ function Run-GuiUninstall([string]$exe, [string]$install, [string]$data, [string
         if (-not $text.Contains($expectedText) -or -not $text.Contains($data)) { throw "Unexpected uninstall dialog: $text" }
         $sawNotice = $true
         $button = [TestWindows]::GetDlgItem($window, 1)
-        if ($button -eq [IntPtr]::Zero) { throw 'Uninstall notice has no OK button' }
-        [void][TestWindows]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        # The dialog can disappear between enumeration and GetDlgItem.
+        if ($button -ne [IntPtr]::Zero -and [TestWindows]::IsWindowEnabled($button)) {
+          [void][TestWindows]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        }
       }
       if (-not $modalFound) {
         foreach ($window in $windows) {
