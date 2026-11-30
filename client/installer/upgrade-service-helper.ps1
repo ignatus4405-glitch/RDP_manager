@@ -11,11 +11,13 @@ try {
   if (-not [String]::Equals($current, $legacy, [StringComparison]::Ordinal)) { exit 0 }
   $updated = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'prepare-server-service-fixed.ps1'))
   $temporary = Join-Path (Split-Path -Parent $target) ('.rdp-service-helper-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+  $backup = $temporary + '.backup'
   try {
     [IO.File]::WriteAllBytes($temporary, $updated)
-    [IO.File]::Replace($temporary, $target, $null)
+    [IO.File]::Replace($temporary, $target, $backup)
   } finally {
     if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
   }
 } catch {
   [Console]::Error.WriteLine('Cannot safely update previous service helper.')
