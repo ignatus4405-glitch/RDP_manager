@@ -1,0 +1,91 @@
+# Disposable GitHub runner only. Refuse to touch any pre-existing installation.
+$ErrorActionPreference = 'Stop'
+$installer = (Resolve-Path "client/dist/RDPManager-Setup-$((Get-Content client/package.json -Raw | ConvertFrom-Json).version).exe").Path
+$server = (Resolve-Path 'server/dist/rdp-manager-server.exe').Path
+$root = Join-Path $env:RUNNER_TEMP ('rdp-uninstall-ci-' + [Guid]::NewGuid().ToString('N'))
+$components = 'HKLM:\SOFTWARE\RDP Manager\Components'
+if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Refusing to alter an existing service' }
+if (Test-Path $components) { throw 'Refusing to alter an existing components registry key' }
+# Guard both possible app registrations before exercising real installers.
+$regName = 'com.rdpmanager.client'
+foreach ($hive in @('HKLM:', 'HKCU:')) {
+  if (Test-Path "$hive\SOFTWARE\$regName") { throw 'Refusing to alter an existing installation' }
+}
+function Run-Exe([string]$exe, [string]$args) {
+  $process = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru
+  return $process.ExitCode
+}
+function Init-Data([string]$data) {
+  New-Item -ItemType Directory -Path $data -Force | Out-Null
+  $info = New-Object System.Diagnostics.ProcessStartInfo
+  $info.FileName = $server; $info.Arguments = '--initial-setup-raw'
+  $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+  $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+  $info.EnvironmentVariables['RDP_MANAGER_DATA'] = $data
+  $info.EnvironmentVariables.Remove('RDP_MANAGER_ADMIN_PASSWORD')
+  $p = [System.Diagnostics.Process]::Start($info)
+  $bytes = [Text.Encoding]::UTF8.GetBytes('Temporary integration password 923!')
+  $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length); $p.StandardInput.Close()
+  $null = $p.StandardOutput.ReadToEnd(); $null = $p.StandardError.ReadToEnd(); $p.WaitForExit()
+  if ($p.ExitCode -ne 0) { throw 'Failed to provision test database' }
+  $p.Dispose()
+  # Both keys are known sentinels so preservation is checked independently.
+  [IO.File]::WriteAllText((Join-Path $data 'secret.key'), 'integration-only-token-secret-0123456789')
+  [IO.File]::WriteAllBytes((Join-Path $data 'connection-secrets.key'), [byte[]](1..32))
+}
+function Install-Server([string]$install, [string]$data) {
+  New-Item -Path $components -Force | Out-Null
+  New-ItemProperty -Path $components -Name ClientInstalled -Value '1' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $components -Name ServerInstalled -Value '1' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $components -Name ServerDataDir -Value $data -PropertyType String -Force | Out-Null
+  $code = Run-Exe $installer "/S /D=$install"
+  if ($code -ne 0) { throw "Installer returned $code" }
+  $svc = Get-Service -Name RDPManagerServer -ErrorAction Stop
+  if (-not (Test-Path (Join-Path $install 'Uninstall RDP Manager.exe'))) { throw 'Uninstaller not found' }
+  if ($svc.Status -eq 'Running') { Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop }
+  $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+  $svc.Dispose()
+}
+function Hash-Data([string]$data) {
+  $db = Join-Path $data 'rdp-manager.db'
+  if (-not (Test-Path $db)) { throw 'Database missing' }
+  return @('rdp-manager.db', 'secret.key', 'connection-secrets.key' | ForEach-Object { (Get-FileHash -Algorithm SHA256 (Join-Path $data $_)).Hash }) -join ':'
+}
+try {
+  New-Item -ItemType Directory -Path $root | Out-Null
+  $install = Join-Path $root 'external-app'; $data = Join-Path $root 'external-data'
+  Init-Data $data; Install-Server $install $data
+  $hash = Hash-Data $data
+  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') '/S'
+  if ($code -ne 0) { throw "External-data uninstaller returned $code" }
+  if ((Hash-Data $data) -ne $hash) { throw 'External database changed during uninstall' }
+  if (-not (Test-Path (Join-Path $data 'secret.key'))) { throw 'External token key removed' }
+  if (Test-Path (Join-Path $install 'RDP Manager.exe')) { throw 'Application executable was not removed' }
+  for ($i = 0; $i -lt 30 -and (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+  if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Service remained registered' }
+
+  $install = Join-Path $root 'internal-app'; $data = Join-Path $install 'data'
+  Init-Data $data; Install-Server $install $data
+  $hash = Hash-Data $data
+  # Existing uninstallers can delete their entire app tree: a new installer
+  # must refuse the upgrade before invoking one if data resides inside it.
+  $code = Run-Exe $installer "/S /D=$install"
+  if ($code -eq 0) { throw 'Unsafe in-tree upgrade was not refused' }
+  if ((Hash-Data $data) -ne $hash) { throw 'Database changed during refused upgrade' }
+  $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') '/S'
+  if ($code -ne 0) { throw "Internal-data uninstaller returned $code" }
+  if ((Hash-Data $data) -ne $hash) { throw 'Internal database changed during uninstall' }
+  if (-not (Test-Path (Join-Path $data 'secret.key'))) { throw 'Internal token key removed' }
+  if (-not (Test-Path (Join-Path $install 'RDP Manager.exe'))) { throw 'Unsafe app tree should have been retained' }
+  for ($i = 0; $i -lt 30 -and (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+  if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Service remained registered' }
+  Write-Host 'Real Windows installer and uninstaller preserved both databases.'
+} finally {
+  # Only the explicitly guarded disposable runner service and directory are touched.
+  if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) {
+    Stop-Service -Name RDPManagerServer -Force -ErrorAction SilentlyContinue
+    & sc.exe delete RDPManagerServer | Out-Null
+  }
+  Remove-Item $components -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+}

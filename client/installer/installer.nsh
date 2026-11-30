@@ -593,6 +593,23 @@ FunctionEnd
 ; Override electron-builder's recursive deletion to protect an overlapping or
 ; unverifiable data path. On upgrade retain its atomic rollback behaviour.
 !macro customRemoveFiles
+  ; The service is stopped now. Recheck immediately before recursive deletion;
+  ; if anything changed or verification fails, preserve the entire tree.
+  ${If} $RdpRemovalSafety == "SAFE"
+    nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+    Pop $0
+    Pop $1
+    StrCpy $2 $1 4
+    ${If} $0 != 0
+    ${OrIf} $2 != "SAFE"
+      StrCpy $RdpRemovalSafety "KEEP"
+    ${EndIf}
+  ${EndIf}
+  ${If} $RdpRemovalSafety != "SAFE"
+  ${AndIf} ${isUpdated}
+    SetErrorLevel 1
+    Abort "Не удалось безопасно проверить каталог данных; обновление остановлено."
+  ${EndIf}
   ${If} $RdpRemovalSafety == "SAFE"
     ${If} ${isUpdated}
       CreateDirectory "$PLUGINSDIR\old-install"

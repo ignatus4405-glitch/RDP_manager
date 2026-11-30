@@ -144,6 +144,13 @@ jobs:
 
           } catch { Write-Host "::error::NSIS test: $($_.Exception.Message)"; exit 1 }
 
+      - name: Проверка реального удаления Windows-службы и сохранения данных
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try { & ./client/test/integration/windows-uninstall.ps1 }
+          catch { Write-Host "::error::Windows uninstall integration: $($_.Exception.Message)"; exit 1 }
+
       - name: Журнал неудачной сборки Windows/Linux
         if: failure()
         uses: actions/upload-artifact@v4
