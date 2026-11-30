@@ -109,6 +109,8 @@ function Run-GuiUninstall([string]$exe, [string]$install, [string]$data, [string
         $sawNotice = $true
         $reported = $true
         $button = [TestWindows]::GetDlgItem($window, 1)
+        # On NSIS's MB_OK dialogs the OK control can use IDCANCEL (2).
+        if ($button -eq [IntPtr]::Zero) { $button = [TestWindows]::GetDlgItem($window, 2) }
         # The dialog can disappear between enumeration and GetDlgItem.
         if ($button -ne [IntPtr]::Zero -and [TestWindows]::IsWindowEnabled($button)) {
           [void][TestWindows]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
