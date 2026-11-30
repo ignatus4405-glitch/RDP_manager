@@ -123,8 +123,10 @@ jobs:
         shell: pwsh
         run: |
           try {
-          $compiler = Get-ChildItem "$env:LOCALAPPDATA/electron-builder/Cache/nsis" -Filter makensis.exe -Recurse | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $compiler) { throw 'makensis not found' }
+          $tool = node -e "require('app-builder-lib/out/toolsets/windows').getMakeNsisPath().then(x => console.log(JSON.stringify(x))).catch(e => { console.error(e); process.exit(1) })" | ConvertFrom-Json
+          if (-not $tool.path) { throw 'makensis not found' }
+          $compiler = $tool.path
+          if ($tool.env.NSISDIR) { $env:NSISDIR = $tool.env.NSISDIR }
           $pluginDir = (Resolve-Path 'client/build/nsis-plugins').Path
           $testExe = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-test.exe'
           $env:RDP_BRIDGE_TEST_DATA = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-data'
