@@ -122,20 +122,25 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          try {
           $compiler = Get-ChildItem "$env:LOCALAPPDATA/electron-builder/Cache/nsis" -Filter makensis.exe -Recurse | Select-Object -First 1 -ExpandProperty FullName
           if (-not $compiler) { throw 'makensis not found' }
           $pluginDir = (Resolve-Path 'client/build/nsis-plugins').Path
           $testExe = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-test.exe'
           $env:RDP_BRIDGE_TEST_DATA = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-data'
           $env:RDP_BRIDGE_TEST_EXE = (Resolve-Path 'server/dist/rdp-manager-server.exe').Path
-          & $compiler "/DTEST_OUTPUT=$testExe" "/DTEST_PLUGIN_DIR=$pluginDir" 'client/test/fixtures/setup-bridge.nsi'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compilerOutput = & $compiler "/DTEST_OUTPUT=$testExe" "/DTEST_PLUGIN_DIR=$pluginDir" 'client/test/fixtures/setup-bridge.nsi' 2>&1
+          $compileCode = $LASTEXITCODE
+          $compilerOutput | ForEach-Object { Write-Host $_ }
+          if ($compileCode -ne 0) { $compilerOutput | Select-Object -Last 15 | ForEach-Object { Write-Host "::error::$($_.ToString().Replace('%', '%25'))" }; throw "makensis exited $compileCode" }
           $process = Start-Process -FilePath $testExe -Wait -PassThru
           if ($process.ExitCode -ne 0) { Write-Host "::error::NSIS bridge test returned $($process.ExitCode)"; exit 1 }
           $verify = node client/test/verify-windows-bridge.js 2>&1
           $verifyCode = $LASTEXITCODE
           $verify | ForEach-Object { Write-Host $_ }
           if ($verifyCode -ne 0) { $verify | Select-Object -First 20 | ForEach-Object { Write-Host "::error::$($_.ToString().Replace('%', '%25'))" }; exit $verifyCode }
+
+          } catch { Write-Host "::error::NSIS test: $($_.Exception.Message)"; exit 1 }
 
       - name: Журнал неудачной сборки Windows/Linux
         if: failure()
