@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 
-const script = fs.readFileSync(path.join(__dirname, '../installer/installer.nsh'), 'utf8');
+const script = fs.readFileSync(path.join(__dirname, '../installer/installer.nsh'), 'utf8').replace(/\r\n/g, '\n');
 test('installer checks and stops an existing service before replacing its executable', () => {
   const prepare = script.indexOf('nsExec::ExecToStack', script.indexOf('prepare-server-service.ps1'));
   const overwrite = script.indexOf('File "${RDP_SERVER_PAYLOAD}\\rdp-manager-server.exe"');
