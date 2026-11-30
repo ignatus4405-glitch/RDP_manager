@@ -163,11 +163,11 @@ try {
   Write-Host '::notice::Windows uninstall phase: upgrade previous release with external data'
   $code = Run-Exe $installer "/S /D=$install"
   if ($code -ne 0) { throw "Previous release upgrade returned $code" }
-  if ((Hash-Data $data) -ne $hash) { throw 'Data changed during previous release upgrade' }
   if (-not (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue)) { throw 'Upgrade removed service registration' }
   $svc = Get-Service -Name RDPManagerServer
   if ($svc.Status -eq 'Running') { Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop }
   $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)); $svc.Dispose()
+  if ((Hash-Data $data) -ne $hash) { throw 'Data changed during previous release upgrade' }
   $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"
   if ($code -ne 0) { throw "Previous release upgrade uninstaller returned $code" }
   if ((Hash-Data $data) -ne $hash) { throw 'Data changed after previous release uninstall' }
