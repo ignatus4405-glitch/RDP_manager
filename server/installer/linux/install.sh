@@ -33,7 +33,54 @@ cp "$SRC/rdp-manager-server.service" /etc/systemd/system/rdp-manager-server.serv
 # 3. Права: всё принадлежит сервисному пользователю, БД живёт в data/
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DEST"
 
-# 4. systemd: включить и запустить
+# 4. Для новой базы запросить пароль локально до запуска службы. Пароль
+# передаётся через pipe, никогда не попадает в аргументы, файлы или окружение.
+# Отключаем xtrace даже если установщик запущен через bash -x.
+set +x
+setup_status=0
+runuser -u "$SERVICE_USER" -- env RDP_MANAGER_DATA="$DEST/data" "$DEST/rdp-manager-server" --initial-setup-status || setup_status=$?
+if [ "$setup_status" -eq 2 ]; then
+  if [ ! -t 0 ]; then
+    echo "Ошибка: для новой базы нужен интерактивный терминал для задания пароля администратора." >&2
+    exit 1
+  fi
+  # Disable echo before displaying either prompt to prevent a fast terminal
+  # or automated input from being echoed before read -s changes the mode.
+  tty_state=$(stty -g) || { echo 'Ошибка чтения настроек терминала.' >&2; exit 1; }
+  stty -echo || { echo 'Не удалось отключить эхо терминала.' >&2; exit 1; }
+  trap 'stty "$tty_state"' EXIT
+  trap 'exit 130' INT TERM
+  while true; do
+    printf 'Задайте пароль администратора (не менее 12 символов): ' >&2
+    IFS= read -r -s password || { echo >&2; exit 1; }
+    echo >&2
+    printf 'Повторите пароль: ' >&2
+    IFS= read -r -s confirmation || { unset password; echo >&2; exit 1; }
+    echo >&2
+    if [ "$password" != "$confirmation" ]; then
+      unset password confirmation
+      echo 'Пароли не совпадают. Повторите ввод.' >&2
+      continue
+    fi
+    unset confirmation
+    result=0
+    printf '%s' "$password" | runuser -u "$SERVICE_USER" -- env RDP_MANAGER_DATA="$DEST/data" "$DEST/rdp-manager-server" --initial-setup-raw || result=$?
+    unset password
+    if [ "$result" -eq 0 ]; then break; fi
+    if [ "$result" -ne 3 ]; then
+      echo 'Ошибка первоначальной настройки. Служба не запущена.' >&2
+      exit 1
+    fi
+    echo 'Пароль не соответствует политике. Повторите ввод.' >&2
+  done
+  stty "$tty_state"
+  trap - EXIT INT TERM
+elif [ "$setup_status" -ne 0 ]; then
+  echo 'Ошибка проверки первоначальной настройки. Служба не запущена.' >&2
+  exit 1
+fi
+
+# 5. systemd: включить и запустить
 systemctl daemon-reload
 systemctl enable --now rdp-manager-server
 
@@ -47,7 +94,7 @@ echo ""
 echo "  API:             http://${IP:-<IP-сервера>}:8720/api"
 echo "  Панель админа:   http://${IP:-<IP-сервера>}:8720/"
 echo ""
-echo "  Первый вход: admin / admin123  (смена пароля обязательна)"
+echo "  Логин администратора: admin (или учётные данные существующей базы)"
 echo "  Логи:         journalctl -u rdp-manager-server -f"
 echo "  Данные:       ${DEST}/data"
 echo "============================================================"

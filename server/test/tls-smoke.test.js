@@ -21,15 +21,15 @@ function request(p, target, method = 'GET', body, token) {
 }
 test('server supports TLS and encrypted connection secrets on the HTTPS endpoint', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdpm-tls-')); const p = await port();
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, '../src/index.js')], { env: { ...process.env, RDP_MANAGER_PORT: String(p), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dir, RDP_MANAGER_TLS_CERT: path.join(__dirname, 'fixtures/rdp-test-cert.pem'), RDP_MANAGER_TLS_KEY: path.join(__dirname, 'fixtures/rdp-test-key.pem') }, stdio: 'ignore' });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, '../src/index.js')], { env: { ...process.env, RDP_MANAGER_ADMIN_PASSWORD: 'unique-tls-admin-password', RDP_MANAGER_PORT: String(p), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dir, RDP_MANAGER_TLS_CERT: path.join(__dirname, 'fixtures/rdp-test-cert.pem'), RDP_MANAGER_TLS_KEY: path.join(__dirname, 'fixtures/rdp-test-key.pem') }, stdio: 'ignore' });
   t.after(async () => { child.kill('SIGTERM'); await Promise.race([new Promise((resolve) => child.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 5000))]); fs.rmSync(dir, { recursive: true, force: true }); });
   let ready = false;
   for (let i = 0; i < 60; i++) { try { const response = await request(p, '/api/health'); if (response.status === 200) { ready = true; break; } } catch {} await new Promise((resolve) => setTimeout(resolve, 100)); }
   assert.equal(ready, true);
   assert.equal((await request(p, '/api/health')).headers['strict-transport-security'], 'max-age=31536000');
-  const login = await request(p, '/api/login', 'POST', { username: 'admin', password: 'admin123' }); let token = login.data.token;
+  const login = await request(p, '/api/login', 'POST', { username: 'admin', password: 'unique-tls-admin-password' }); let token = login.data.token;
   assert.equal(login.status, 200);
-  const changed = await request(p, '/api/change-password', 'POST', { current_password: 'admin123', new_password: 'new-password-phrase' }, token);
+  const changed = await request(p, '/api/change-password', 'POST', { current_password: 'unique-tls-admin-password', new_password: 'new-password-phrase' }, token);
   assert.equal(changed.status, 200); token = changed.data.token;
   const created = await request(p, '/api/connections', 'POST', { type: 'rdp', name: 'TLS', address: 'example.test' }, token);
   const url = `/api/connections/${created.data.connection.id}/secret`;

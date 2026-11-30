@@ -16,6 +16,7 @@ const path = require('path');
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-manager-gw-test-'));
 process.env.RDP_MANAGER_DATA = dataDir;
 process.env.RDP_MANAGER_SECRET = 'test-secret-key-for-unit-tests';
+process.env.RDP_MANAGER_ADMIN_PASSWORD = 'gateway-test-secure-password';
 
 const {
   attachRdpGateway,

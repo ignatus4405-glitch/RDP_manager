@@ -81,7 +81,7 @@
       "createStartMenuShortcut": false,
       "runAfterFinish": false,
       "deleteAppDataOnUninstall": false,
-      "include": "build/installer.nsh",
+      "include": "installer/installer.nsh",
       "language": "1049",
       "installerLanguages": [
         "ru_RU"
