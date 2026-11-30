@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { fork } = require('node:child_process');
+const { workerResult, workerReady } = require('./helpers/worker-result');
 const { createTokenSecretProvider } = require('../src/token-secret');
 
 function directory(t) {
@@ -49,13 +50,8 @@ test('concurrent processes publish one complete token key without replacement', 
   const worker = path.join(__dirname, 'fixtures/token-secret-worker.js');
   const children = Array.from({ length: 6 }, () => fork(worker, [dir], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }));
   t.after(() => { for (const child of children) if (child.exitCode === null) child.kill(); });
-  const results = children.map((child) => new Promise((resolve, reject) => {
-    let value;
-    child.on('message', (message) => { if (message === 'ready') return; value = message; });
-    child.once('error', reject);
-    child.once('exit', (code) => code === 0 && value ? resolve(value) : reject(new Error(`worker exited ${code}`)));
-  }));
-  await Promise.all(children.map((child) => new Promise((resolve, reject) => { child.once('message', resolve); child.once('error', reject); })));
+  const results = children.map(workerResult);
+  await Promise.all(children.map(workerReady));
   for (const child of children) child.send('go');
   const keys = (await Promise.all(results)).map((result) => { assert.equal(result.error, undefined); return result.value; });
   assert.ok(keys.every((key) => key === keys[0])); assert.match(keys[0], /^[a-f0-9]{96}$/);

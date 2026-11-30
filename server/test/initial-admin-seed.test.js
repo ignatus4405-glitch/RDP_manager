@@ -52,6 +52,7 @@ test('new server requires a strong initial password and never starts with the kn
 
 test('parallel processes create just one admin without overwriting the winner', async (t) => {
   const { fork } = require('node:child_process');
+  const { workerResult, workerReady } = require('./helpers/worker-result');
   const { DatabaseSync } = require('node:sqlite');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-seed-race-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -60,11 +61,10 @@ test('parallel processes create just one admin without overwriting the winner', 
   assert.equal(init.status, 0, init.stderr);
   const workers = Array.from({ length: 6 }, (_, i) => fork(path.join(__dirname, 'fixtures/seed-worker.js'), [], { env: { ...process.env, RDP_MANAGER_DATA: dir, RDP_MANAGER_ADMIN_PASSWORD: `secure-race-password-${i}` }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }));
   t.after(() => workers.forEach(worker => { if (worker.exitCode === null) worker.kill(); }));
-  const ready = workers.map(worker => new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); worker.once('exit', code => reject(new Error(`worker exited before ready: ${code}`))); }));
-  await Promise.all(ready);
-  const results = workers.map(worker => new Promise((resolve, reject) => { let result; worker.on('message', message => { result = message.result; }); worker.once('error', reject); worker.once('exit', code => code === 0 ? resolve(result) : reject(new Error(`worker exited: ${code}`))); }));
+  const results = workers.map(workerResult);
+  await Promise.all(workers.map(workerReady));
   workers.forEach(worker => worker.send('go'));
-  const values = await Promise.all(results);
+  const values = (await Promise.all(results)).map(message => message.result);
   assert.equal(values.filter(Boolean).length, 1);
   const db = new DatabaseSync(path.join(dir, 'rdp-manager.db'));
   try { assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1); }

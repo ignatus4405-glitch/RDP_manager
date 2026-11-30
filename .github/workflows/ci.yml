@@ -23,8 +23,16 @@ jobs:
       - name: Синтаксическая проверка всех JS
         run: npm run check
 
-      - name: Смоук-тесты сервера (node:test)
-        run: npm test
+      - name: Тесты сервера и клиента (node:test)
+        shell: bash
+        run: |
+          npm test > test.log 2>&1 || {
+            cat test.log
+            # Annotations remain accessible even when the runner log archive cannot be downloaded.
+            awk '/^not ok / { remaining=25 } remaining > 0 { print; remaining-- }' test.log | head -n 100 | sed 's/%/%25/g; s/\r/%0D/g; s/^/::error::/'
+            exit 1
+          }
+          cat test.log
 
       - name: Проверка, что electron-builder доступен
         run: npx electron-builder --version
