@@ -131,9 +131,11 @@ jobs:
           & $compiler "/DTEST_OUTPUT=$testExe" "/DTEST_PLUGIN_DIR=$pluginDir" 'client/test/fixtures/setup-bridge.nsi'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $process = Start-Process -FilePath $testExe -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "NSIS bridge test returned $($process.ExitCode)" }
-          node client/test/verify-windows-bridge.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($process.ExitCode -ne 0) { Write-Host "::error::NSIS bridge test returned $($process.ExitCode)"; exit 1 }
+          $verify = node client/test/verify-windows-bridge.js 2>&1
+          $verifyCode = $LASTEXITCODE
+          $verify | ForEach-Object { Write-Host $_ }
+          if ($verifyCode -ne 0) { $verify | Select-Object -First 20 | ForEach-Object { Write-Host "::error::$($_.ToString().Replace('%', '%25'))" }; exit $verifyCode }
 
       - name: Журнал неудачной сборки Windows/Linux
         if: failure()
