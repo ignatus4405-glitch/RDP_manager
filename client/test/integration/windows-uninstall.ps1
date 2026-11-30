@@ -18,6 +18,7 @@ using System.Runtime.InteropServices;
 public static class TestWindows {
   public delegate bool Callback(IntPtr h, IntPtr p);
   [DllImport("user32.dll")] public static extern bool EnumWindows(Callback cb, IntPtr p);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, Callback cb, IntPtr p);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder b, int n);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -44,6 +45,14 @@ function Run-Exe([string]$exe, [string]$args) {
         $title = New-Object System.Text.StringBuilder 512
         [void][TestWindows]::GetWindowText($window, $title, $title.Capacity)
         Write-Host "::error::Visible test window: pid=$id title=$title"
+        $childCallback = [TestWindows+Callback] {
+          param($childWindow, $ignored)
+          $text = New-Object System.Text.StringBuilder 1024
+          [void][TestWindows]::GetWindowText($childWindow, $text, $text.Capacity)
+          if ($text.Length -gt 0) { Write-Host "::error::Window control: $text" }
+          return $true
+        }
+        [void][TestWindows]::EnumChildWindows($window, $childCallback, [IntPtr]::Zero)
       }
       return $true
     }
