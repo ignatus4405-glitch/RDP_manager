@@ -6,6 +6,17 @@
 # ============================================================
 set -euo pipefail
 
+# This option permits a secret manager to pass the initial password over stdin.
+# It is deliberately opt-in: a forgotten/empty stdin must not create an admin.
+PASSWORD_STDIN=0
+if [ "$#" -gt 0 ]; then
+  if [ "$#" -ne 1 ] || [ "$1" != "--initial-password-stdin" ]; then
+    echo 'Использование: install.sh [--initial-password-stdin]' >&2
+    exit 2
+  fi
+  PASSWORD_STDIN=1
+fi
+
 if [ "$(id -u)" -ne 0 ]; then
   echo "Ошибка: запустите установщик от root:  sudo bash install.sh" >&2
   exit 1
@@ -16,6 +27,19 @@ DEST=/opt/rdp-manager-server
 SERVICE_USER=rdp-manager
 
 echo "==> Ставлю RDP Manager Server в ${DEST}"
+
+# A running SEA executable cannot safely be overwritten; stop the previous
+# service first and only replace files when systemd confirms the stop.
+# Fail closed if systemd itself is unavailable or the unit is not loadable.
+if ! service_load_state="$(systemctl show --property=LoadState --value rdp-manager-server.service)"; then
+  echo 'Не удалось проверить состояние службы systemd. Установка остановлена.' >&2
+  exit 1
+fi
+case "$service_load_state" in
+  loaded) systemctl stop rdp-manager-server.service ;;
+  not-found) ;;
+  *) echo 'Служба systemd не может быть загружена. Установка остановлена.' >&2; exit 1 ;;
+esac
 
 # 1. Системный пользователь без логина
 if ! id "$SERVICE_USER" &>/dev/null; then
@@ -39,9 +63,20 @@ chown -R "$SERVICE_USER:$SERVICE_USER" "$DEST"
 set +x
 setup_status=0
 runuser -u "$SERVICE_USER" -- env RDP_MANAGER_DATA="$DEST/data" "$DEST/rdp-manager-server" --initial-setup-status || setup_status=$?
-if [ "$setup_status" -eq 2 ]; then
+if [ "$setup_status" -eq 2 ] && [ "$PASSWORD_STDIN" -eq 1 ]; then
+  if [ -t 0 ]; then
+    echo 'Ошибка: --initial-password-stdin принимает пароль только из защищённого перенаправленного stdin, не из терминала.' >&2
+    exit 1
+  fi
+  result=0
+  runuser -u "$SERVICE_USER" -- env RDP_MANAGER_DATA="$DEST/data" "$DEST/rdp-manager-server" --initial-setup-raw || result=$?
+  if [ "$result" -ne 0 ]; then
+    echo 'Ошибка первоначальной настройки или политики пароля. Служба не запущена.' >&2
+    exit 1
+  fi
+elif [ "$setup_status" -eq 2 ]; then
   if [ ! -t 0 ]; then
-    echo "Ошибка: для новой базы нужен интерактивный терминал для задания пароля администратора." >&2
+    echo "Ошибка: для новой базы нужен интерактивный терминал или защищённый stdin с --initial-password-stdin." >&2
     exit 1
   fi
   # Disable echo before displaying either prompt to prevent a fast terminal

@@ -54,16 +54,20 @@ test('initial server setup occurs after data migration and before registration o
   assert.ok(migration < call && call < registration && registration < start);
   assert.match(script.slice(call, registration), /\$\{If\} \$0 != 0[\s\S]*?Abort/);
   const setup = fs.readFileSync(path.join(__dirname, '../installer/initial-server-setup.ps1'), 'utf8');
-  assert.match(setup, /RedirectStandardInput = \$true/);
-  assert.match(setup, /StandardInput\.BaseStream\.Write/);
+  const bridge = fs.readFileSync(path.join(__dirname, '../installer/setup-process.ps1'), 'utf8');
+  assert.match(bridge, /RedirectStandardInput = \$true/);
+  assert.match(bridge, /StandardInput\.BaseStream\.Write/);
+  assert.match(script, /File \/oname=\$PLUGINSDIR\\setup-process\.ps1/);
+  assert.match(setup, /Join-Path \$PSScriptRoot 'setup-process\.ps1'/);
   assert.match(setup, /RDP_SETUP_SILENT/);
   assert.match(setup, /UseSystemPasswordChar = \$true/g);
-  assert.doesNotMatch(setup, /Arguments\s*=\s*\$password/);
+  assert.doesNotMatch(bridge, /Arguments\s*=\s*\$password/);
 });
 
 test('Windows setup PowerShell script parses on Windows PowerShell', { skip: process.platform !== 'win32' }, () => {
   const target = path.join(__dirname, '../installer/initial-server-setup.ps1').replace(/'/g, "''");
-  const command = `$errors = $null; $tokens = $null; [System.Management.Automation.Language.Parser]::ParseFile('${target}', [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 }`;
+  const bridge = path.join(__dirname, '../installer/setup-process.ps1').replace(/'/g, "''");
+  const command = `foreach ($file in @('${target}', '${bridge}')) { $errors = $null; $tokens = $null; [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 } }`;
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {encoding:'utf8'});
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
