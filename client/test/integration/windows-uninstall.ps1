@@ -105,6 +105,16 @@ try {
   $install = Join-Path $root 'external-app'; $data = Join-Path $root 'external-data'
   Init-Data $data; Install-Server $install $data
   $hash = Hash-Data $data
+  # Remove only the server component through a real silent update first.
+  $script:phase = 'remove server component'
+  Write-Host '::notice::Windows uninstall phase: remove server component'
+  Set-ItemProperty -Path $components -Name ServerInstalled -Value '0'
+  $code = Run-Exe $installer "/S /D=$install"
+  if ($code -ne 0) { throw "Client-only update returned $code" }
+  if ((Hash-Data $data) -ne $hash) { throw 'Data changed during server component removal' }
+  for ($i = 0; $i -lt 30 -and (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+  if (Get-Service -Name RDPManagerServer -ErrorAction SilentlyContinue) { throw 'Server component removal left its service registered' }
+  if (Test-Path (Join-Path $install 'server\rdp-manager-server.exe')) { throw 'Server component files were not removed' }
   $script:phase = 'uninstall'
   Write-Host '::notice::Windows uninstall phase: uninstall'
   $code = Run-Exe (Join-Path $install 'Uninstall RDP Manager.exe') "/S _?=$install"
