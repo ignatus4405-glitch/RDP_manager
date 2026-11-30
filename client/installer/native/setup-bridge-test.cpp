@@ -24,6 +24,7 @@ static bool invoke(EntryPoint run, const wchar_t* exe, const wchar_t* op, const 
   return ok;
 }
 int wmain(int argc, wchar_t** argv) {
+  if (argc == 2 && wcscmp(argv[1], L"--initial-setup-status") == 0) { Sleep(90000); return 0; }
   if (argc != 4) return 90;
   if (!SetEnvironmentVariableW(L"RDP_MANAGER_DATA", argv[3])) return 91;
   SetEnvironmentVariableW(L"RDP_MANAGER_ADMIN_PASSWORD", nullptr);
@@ -37,6 +38,13 @@ int wmain(int argc, wchar_t** argv) {
     invoke(run, argv[2], L"--initial-setup-status", L"", L"0") &&
     invoke(run, argv[2], L"--initial-setup-raw", L"Другой надёжный пароль 456!", L"0") &&
     invoke(run, L"C:\\nonexistent\\server.exe", L"--initial-setup-status", L"", L"error");
+  wchar_t self[MAX_PATH] = {};
+  if (ok && GetModuleFileNameW(nullptr, self, MAX_PATH)) {
+    ULONGLONG start = GetTickCount64();
+    ok = invoke(run, self, L"--initial-setup-status", L"", L"timeout");
+    ULONGLONG elapsed = GetTickCount64() - start;
+    ok = ok && elapsed >= 59000 && elapsed < 75000;
+  } else ok = false;
   FreeLibrary(lib);
   return ok ? 0 : 1;
 }
