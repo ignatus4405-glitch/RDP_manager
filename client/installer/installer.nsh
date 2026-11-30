@@ -29,6 +29,14 @@ Var RdpDataDirectoryInput
 Var RdpBrowseDataButton
 !endif
 
+; Override electron-builder's ShowInstDetails nevershow so the fixed stage
+; labels are visible once custom installation begins. No disk log is created.
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    ShowInstDetails show
+  !endif
+!macroend
+
 !macro customInit
   ; Сохраняем выбор компонентов. Для обновления со старых отдельных установщиков определяем их по файлам.
   StrCpy $RdpInstallClient "0"
@@ -211,9 +219,21 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; electron-builder disables install details by default. Only emit fixed stage
+; labels; do not print paths, passwords, command lines or child-process output.
+!macro RdpInstallStage LABEL
+  SetDetailsPrint both
+  DetailPrint "${LABEL}"
+  SetDetailsPrint none
+!macroend
+
 !macro customInstall
+  SetDetailsView show
+  !insertmacro RdpInstallStage "Начало настройки компонентов (распаковка приложения завершена)."
   ; Переносим старую самостоятельную Windows-установку перед применением выбора компонентов.
+  !insertmacro RdpInstallStage "Проверка и перенос старого сервера."
   !insertmacro migrateLegacyServer
+  !insertmacro RdpInstallStage "Проверка старого сервера завершена."
   ; electron-builder уже распаковал приложение. Добавляем серверный комплект только по выбору пользователя.
   ${If} $RdpInstallServer == "1"
     ; The previous uninstaller may have left the service registered. Stop it
@@ -222,6 +242,7 @@ FunctionEnd
     File /oname=$PLUGINSDIR\prepare-server-service.ps1 "${BUILD_RESOURCES_DIR}\prepare-server-service.ps1"
     File /oname=$PLUGINSDIR\register-server-service.ps1 "${BUILD_RESOURCES_DIR}\register-server-service.ps1"
     System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
+    !insertmacro RdpInstallStage "Проверка и остановка службы сервера."
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-server-service.ps1"'
     Pop $0
     Pop $1
@@ -229,6 +250,7 @@ FunctionEnd
       MessageBox MB_ICONSTOP "Не удалось безопасно остановить службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
+    !insertmacro RdpInstallStage "Копирование файлов серверного компонента."
     SetOutPath "$INSTDIR\server"
     File "${RDP_SERVER_PAYLOAD}\rdp-manager-server.exe"
     File "${RDP_SERVER_PAYLOAD}\RDPManagerServer.exe"
@@ -240,6 +262,7 @@ FunctionEnd
     SetOutPath "$INSTDIR\server\web"
     File /r "${RDP_SERVER_PAYLOAD}\web\*.*"
 
+    !insertmacro RdpInstallStage "Проверка и перенос данных сервера."
     ; Данные старой установки сохраняются независимо от регистрации службы.
     ; Копируем, но не удаляем исходные данные, чтобы восстановление было возможным.
     ${If} $RdpPreviousDataDirectory != $RdpDataDirectory
@@ -270,6 +293,7 @@ FunctionEnd
     ; Передаём путь через переменные процесса, а XML сериализует PowerShell (без подстановки в командную строку).
     System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpDataDirectory") i .r0'
     System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_XML", w "$INSTDIR\server\RDPManagerServer.xml") i .r0'
+    !insertmacro RdpInstallStage "Настройка каталога базы данных."
     nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\server\configure-server-data.ps1"'
     Pop $0
     ${If} $0 != 0
@@ -285,6 +309,7 @@ FunctionEnd
     ${Else}
       System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_SETUP_SILENT", w "0") i .r0'
     ${EndIf}
+    !insertmacro RdpInstallStage "Первоначальная настройка администратора: может открыться окно пароля."
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\initial-server-setup.ps1"'
     Pop $0
     Pop $1
@@ -297,6 +322,7 @@ FunctionEnd
     ExecWait '"$SYSDIR\icacls.exe" "${RDP_SERVER_DATA}\logs" /grant "*S-1-5-32-545:(OI)(CI)RX" /T /C' $0
 
     ; WinSW регистрирует настоящий Windows Service. Приложение пишет server.log, WinSW ротирует stdout/stderr.
+    !insertmacro RdpInstallStage "Регистрация службы сервера."
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\register-server-service.ps1"'
     Pop $0
     Pop $1
@@ -304,6 +330,7 @@ FunctionEnd
       MessageBox MB_ICONSTOP "Не удалось зарегистрировать службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
+    !insertmacro RdpInstallStage "Настройка брандмауэра и запуск службы."
     ExecWait 'netsh advfirewall firewall delete rule name="${RDP_FIREWALL_RULE}"' $0
     ExecWait 'netsh advfirewall firewall add rule name="${RDP_FIREWALL_RULE}" dir=in action=allow protocol=TCP localport=8720' $0
     ExecWait '"$INSTDIR\server\RDPManagerServer.exe" start' $0
@@ -328,6 +355,7 @@ FunctionEnd
     ExecWait 'netsh advfirewall firewall delete rule name="${RDP_FIREWALL_RULE}"' $0
   ${EndIf}
 
+  !insertmacro RdpInstallStage "Запись настроек компонентов."
   WriteRegStr HKLM "${RDP_COMPONENTS_KEY}" "ClientInstalled" "$RdpInstallClient"
   WriteRegStr HKLM "${RDP_COMPONENTS_KEY}" "ServerInstalled" "$RdpInstallServer"
   ${If} $RdpInstallServer == "1"

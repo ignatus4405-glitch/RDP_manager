@@ -38,6 +38,12 @@ if id "$user" >/dev/null 2>&1 || [ -e "$unit_path" ]; then
   echo 'Integration-test resource name already exists; refusing to use it.' >&2
   exit 1
 fi
+# A fresh host has no unit file. Exercise the exact query used by install.sh
+# before reserving our test unit, rather than testing only a loaded unit.
+missing_state="$(systemctl show --property=LoadState --value "$unit")" || {
+  echo 'systemd could not query a unit that does not exist.' >&2; exit 1;
+}
+[ "$missing_state" = not-found ] || { echo "Unexpected initial LoadState: $missing_state" >&2; exit 1; }
 chmod 755 "$work"
 mkdir -p "$work/source"
 cp "$SEA" "$work/source/rdp-manager-server"
