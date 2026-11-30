@@ -17,7 +17,9 @@ ${StrStr}
 !define RDP_SERVER_PAYLOAD "${BUILD_RESOURCES_DIR}\server-payload"
 
 Var RdpDataDirectory
+!ifdef BUILD_UNINSTALLER
 Var RdpRemovalSafety
+!endif
 !ifndef BUILD_UNINSTALLER
 Var RdpInstallClient
 Var RdpInstallServer
