@@ -24,6 +24,8 @@ public static class TestWindows {
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint command);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder b, int n);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 }
@@ -72,6 +74,7 @@ function Run-GuiUninstall([string]$exe, [string]$install, [string]$data, [string
   $process = Start-Process -FilePath $exe -ArgumentList "_?=$install" -PassThru
   $deadline = [DateTime]::UtcNow.AddSeconds(120)
   $sawNotice = $false
+  $reported = $false
   try {
     while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
       $windows = New-Object 'System.Collections.Generic.List[System.IntPtr]'
@@ -93,16 +96,24 @@ function Run-GuiUninstall([string]$exe, [string]$install, [string]$data, [string
           $buffer = New-Object System.Text.StringBuilder 2048
           [void][TestWindows]::GetWindowText($child, $buffer, $buffer.Capacity)
           if ($buffer.Length -gt 0) { $parts.Add($buffer.ToString()) }
+          if (-not $reported) {
+            $className = New-Object System.Text.StringBuilder 128
+            [void][TestWindows]::GetClassName($child, $className, $className.Capacity)
+            Write-Host "::notice::Dialog control id=$([TestWindows]::GetDlgCtrlID($child)) class=$className text=$buffer"
+          }
           return $true
         }
         [void][TestWindows]::EnumChildWindows($window, $collectText, [IntPtr]::Zero)
         $text = $parts -join ' '
         if (-not $text.Contains($expectedText) -or -not $text.Contains($data)) { throw "Unexpected uninstall dialog: $text" }
         $sawNotice = $true
+        $reported = $true
         $button = [TestWindows]::GetDlgItem($window, 1)
         # The dialog can disappear between enumeration and GetDlgItem.
         if ($button -ne [IntPtr]::Zero -and [TestWindows]::IsWindowEnabled($button)) {
           [void][TestWindows]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        } else {
+          [void][TestWindows]::PostMessage($window, 0x0111, [IntPtr]1, [IntPtr]::Zero)
         }
       }
       if (-not $modalFound) {
