@@ -78,3 +78,18 @@ test('electron-builder uses the persisted installer sources', () => {
   assert.equal(config.build.nsis.include, 'installer/installer.nsh');
   assert.match(script, /\$\{BUILD_RESOURCES_DIR\}\\\.\.\\installer\\initial-server-setup\.ps1/);
 });
+
+test('installer shows fixed diagnostic stages without printing child output or credentials', () => {
+  const custom = script.slice(script.indexOf('!macro customInstall\n'), script.indexOf('!macro customUnInstall'));
+  assert.match(script, /!macro customHeader[\s\S]*?ShowInstDetails show[\s\S]*?!macroend/);
+  assert.match(custom, /SetDetailsView show/);
+  for (const marker of ['Начало настройки компонентов', 'Проверка и перенос старого сервера', 'Проверка и остановка службы', 'Копирование файлов серверного компонента', 'Первоначальная настройка администратора', 'Регистрация службы сервера', 'брандмауэра и запуск службы']) {
+    assert.ok(custom.includes(marker), marker);
+  }
+  const stages = [...custom.matchAll(/!insertmacro RdpInstallStage "([^"]+)"/g)].map(m => m[1]);
+  assert.ok(stages.length >= 8);
+  assert.ok(stages.every(stage => !stage.includes('$') && !stage.includes('пароль:')));
+  const logger = script.slice(script.indexOf('!macro RdpInstallStage'), script.indexOf('!macro customInstall\n'));
+  assert.match(logger, /SetDetailsPrint both/); assert.match(logger, /SetDetailsPrint none/);
+  assert.doesNotMatch(logger, /FileOpen|FileWrite|Exec/);
+});
