@@ -22,3 +22,17 @@ test('tag release is published by one job after all build artifacts are checked'
   assert.match(publish, /fail_on_unmatched_files: true/);
   assert.ok(publish.indexOf('Проверка комплекта релиза') < publish.indexOf('softprops/action-gh-release'));
 });
+
+
+test('full builds run once for main PRs, version tags and manual dispatch', () => {
+  const triggers = workflow.slice(workflow.indexOf('\non:\n'), workflow.indexOf('\npermissions:'));
+  assert.match(triggers, /\n  push:\n    tags:\n      - 'v\*'\n/);
+  const push = triggers.slice(triggers.indexOf('  push:'), triggers.indexOf('  pull_request:'));
+  assert.doesNotMatch(push, /\n    branches(?:-ignore)?:/);
+  assert.match(triggers, /\n  pull_request:\n    branches: \[main\]\n/);
+  assert.match(triggers, /\n  workflow_dispatch:/);
+  assert.match(triggers, /group: build-\$\{\{ github\.event_name == 'pull_request' && format\('pr-\{0\}', github\.event\.pull_request\.number\) \|\| github\.run_id \}\}/);
+  assert.match(triggers, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  const ci = fs.readFileSync(path.join(__dirname, '../../.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(ci, /\non:\n  push:\n  pull_request:\n/);
+});

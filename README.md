@@ -46,8 +46,10 @@ RDP_manager/
 | Workflow | Когда запускается | Что делает |
 |----------|-------------------|------------|
 | **CI** (`ci.yml`) | каждый push (любая ветка) и PR | `node --check` всех JS, смоук-тесты сервера, проверка electron-builder |
-| **Build** (`build.yml`) | любой push (ветки и теги), PR в `main`, вручную | единый компонентный установщик (**Windows NSIS: клиент / Windows-служба / оба**), клиент (**Linux AppImage**) и сервер (**Linux tar.gz + systemd**); генерация `latest(-linux).yml`; на теге `v*` — публикация в GitHub Release |
+| **Build** (`build.yml`) | PR в `main`, теги `v*`, вручную | единый компонентный установщик (**Windows NSIS: клиент / Windows-служба / оба**), клиент (**Linux AppImage**) и сервер (**Linux tar.gz + systemd**); генерация `latest(-linux).yml`; на теге `v*` — публикация в GitHub Release |
 | **Release Please** (`release.yml`) | push в `main` | workflow оставлен в репозитории, но `GITHUB_TOKEN` не имеет прав создать PR; версию и CHANGELOG выпускают вручную через release PR |
+
+Полные сборки устаревших коммитов PR отменяются; обычный push в ветку без PR запускает только CI. Изменения сборки можно проверить вручную через Actions → Build → Run workflow. На теге публикация выполняется отдельным job после успешных сборок.
 
 **Релизный процесс (вручную):**
 1. После слияния изменений подготовьте отдельный PR: синхронно обновите версии root/client/server, `package-lock.json`, release manifest и `CHANGELOG.md`.

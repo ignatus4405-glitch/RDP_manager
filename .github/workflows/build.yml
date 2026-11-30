@@ -1,15 +1,22 @@
 name: Build
 
-# Автосборка установщиков ПОСЛЕ КАЖДОГО изменения:
-#  - любой push (ветки и теги) → сборка + артефакты
-#  - PR в main                → сборка + артефакты (проверка перед мержем)
-#  - тег v*                   → публикация единого Windows-установщика, AppImage, Linux-сервера и latest*.yml
-#  - вручную                  → workflow_dispatch
+# Полные сборки запускаются один раз для PR в main, вручную и для тегов v*.
+# Отдельный CI по-прежнему проверяет каждый push; push в ветку с PR не
+# запускает вторую дорогостоящую сборку. Артефакты публикуются только по тегу.
 on:
   push:
+    tags:
+      - 'v*'
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+# Для PR сборка старого коммита не нужна. Сборки тегов не отменяются:
+# их результаты могут участвовать в публикации релиза. Каждому не-PR запуску
+# даётся своя группа: GitHub заменяет ожидающий запуск даже без cancel-in-progress.
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write   # публикация релиза на тегах
