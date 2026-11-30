@@ -194,6 +194,10 @@ jobs:
           curl -sf -o /dev/null -w 'web panel → HTTP %{http_code}\n' http://127.0.0.1:8799/
           kill "$(cat /tmp/sea-test.pid)"
 
+      - name: Проверка первоначальной настройки Linux-службы
+        shell: bash
+        run: sudo -n bash server/test/integration/linux-systemd-setup.sh
+
       - name: Упаковка Linux-установщика (tar.gz)
         shell: bash
         run: |

@@ -279,6 +279,7 @@ FunctionEnd
 
     ; Первоначальный пароль задаётся до регистрации и запуска службы.
     File /oname=$PLUGINSDIR\initial-server-setup.ps1 "${BUILD_RESOURCES_DIR}\..\installer\initial-server-setup.ps1"
+    File /oname=$PLUGINSDIR\setup-process.ps1 "${BUILD_RESOURCES_DIR}\..\installer\setup-process.ps1"
     ${If} ${Silent}
       System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_SETUP_SILENT", w "1") i .r0'
     ${Else}
