@@ -118,6 +118,23 @@ jobs:
             exit 1
           }
 
+      - name: Проверка NSIS-плагина с настоящим SEA
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = Get-ChildItem "$env:LOCALAPPDATA/electron-builder/Cache/nsis" -Filter makensis.exe -Recurse | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $compiler) { throw 'makensis not found' }
+          $pluginDir = (Resolve-Path 'client/build/nsis-plugins').Path
+          $testExe = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-test.exe'
+          $env:RDP_BRIDGE_TEST_DATA = Join-Path $env:RUNNER_TEMP 'rdp-nsis-bridge-data'
+          $env:RDP_BRIDGE_TEST_EXE = (Resolve-Path 'server/dist/rdp-manager-server.exe').Path
+          & $compiler "/DTEST_OUTPUT=$testExe" "/DTEST_PLUGIN_DIR=$pluginDir" 'client/test/fixtures/setup-bridge.nsi'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $process = Start-Process -FilePath $testExe -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "NSIS bridge test returned $($process.ExitCode)" }
+          node client/test/verify-windows-bridge.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Журнал неудачной сборки Windows/Linux
         if: failure()
         uses: actions/upload-artifact@v4
