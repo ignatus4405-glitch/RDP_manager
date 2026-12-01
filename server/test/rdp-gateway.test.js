@@ -286,3 +286,33 @@ test('gateway detects database revocation without in-process notification', asyn
   db.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(id);
   await closed; assert.equal(ws.readyState, WebSocket.CLOSED);
 });
+
+test('RDP handshake accepts fragmented TPKT and enforces a wall clock timeout', async (t) => {
+  const context = tls.createSecureContext({key:fs.readFileSync(path.join(__dirname,'fixtures/rdp-integration-a-key.pem')), cert:fs.readFileSync(path.join(__dirname,'fixtures/rdp-integration-a-cert.pem'))});
+  let peer;
+  const server = net.createServer(socket => {
+    socket.on('error',()=>{});
+    socket.once('data', data => {
+      if (data[0] === 0) return; // idle peer
+      socket.write(Buffer.from([3,0]));
+      setTimeout(() => { if (socket.destroyed) return; socket.write(Buffer.from([0,4])); peer=new tls.TLSSocket(socket,{isServer:true,secureContext:context}); peer.on('error',()=>{}); },10);
+    });
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(async()=>{peer?.destroy(); await new Promise(r=>server.close(r));});
+  const result=await performRDPHandshake('127.0.0.1',server.address().port,Buffer.from([1]),500);
+  assert.deepEqual(result.x224Response,Buffer.from([3,0,0,4])); result.tlsSocket.destroy();
+  await assert.rejects(performRDPHandshake('127.0.0.1',server.address().port,Buffer.from([0]),50),/timeout/);
+});
+
+test('RDP handshake cancellation closes the in-flight TCP connection', async t => {
+  let closed;
+  const peerClosed = new Promise(resolve => {closed=resolve;});
+  const server=net.createServer(socket=>{socket.on('error',()=>{}); socket.once('close',closed);});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>await new Promise(resolve=>server.close(resolve)));
+  const abort=new AbortController();
+  const pending=performRDPHandshake('127.0.0.1',server.address().port,Buffer.from([1]),10000,abort.signal);
+  await new Promise(resolve=>server.once('connection',resolve));
+  abort.abort(); await assert.rejects(pending,/cancelled/); await peerClosed;
+});

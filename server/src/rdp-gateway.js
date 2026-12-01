@@ -224,7 +224,7 @@ function isKnownRdpTarget(host, port) {
     let rowHost = addr;
     let rowPort = row.port != null ? Number(row.port) : 3389;
     // Подстраховка: если порт хранится прямо в address ("host:3389" / "[::1]:3389")
-    if (addr.includes(':')) {
+    if (addr.includes(':') && !net.isIP(addr)) {
       try { const parsed = parseDestination(addr); rowHost = parsed.host; rowPort = parsed.port; } catch { /* оставляем как есть */ }
     }
     if (!Number.isFinite(rowPort) || rowPort <= 0) rowPort = 3389;
@@ -236,41 +236,51 @@ function isKnownRdpTarget(host, port) {
 // Network: TCP + X.224 + TLS + Certificate Extraction
 // ────────────────────────────────────────────────────
 
-function performRDPHandshake(host, port, x224Request, timeoutMs = 15000) {
+function performRDPHandshake(host, port, x224Request, timeoutMs = 15000, signal) {
   return new Promise((resolve, reject) => {
-    const tcpSocket = net.createConnection({ host, port }, () => {
-      tcpSocket.write(x224Request);
-    });
-
-    tcpSocket.once('error', (err) => reject(new Error(`TCP ${host}:${port}: ${err.message}`)));
-
-    tcpSocket.once('data', (x224Response) => {
-      if (!x224Response || x224Response.length === 0) {
-        tcpSocket.destroy();
-        reject(new Error('RDP-сервер закрыл соединение без X.224 Connection Confirm'));
-        return;
-      }
-      tcpSocket.removeAllListeners('error');
-      tcpSocket.removeAllListeners('data');
-
-      const tlsSocket = tls.connect(
-        { socket: tcpSocket, servername: host, rejectUnauthorized: false }, // RDP обычно со self-signed сертификатами
-        () => {
-          // Тайм-аут нужен только для рукопожатия: установленная RDP-сессия
-          // может простаивать дольше 15 секунд, не закрывайте её как handshake.
-          tcpSocket.setTimeout(0);
-          tlsSocket.setTimeout(0);
-          const certChain = extractCertChain(tlsSocket.getPeerCertificate(true));
-          resolve({ x224Response: Buffer.from(x224Response), certChain, tlsSocket });
-        }
-      );
-      tlsSocket.once('error', (err) => reject(new Error(`TLS handshake с ${host}:${port}: ${err.message}`)));
-    });
-
-    tcpSocket.setTimeout(timeoutMs, () => {
+    let done = false, tlsSocket, received = Buffer.alloc(0);
+    const tcpSocket = net.createConnection({host, port});
+    const timer = setTimeout(() => fail(new Error('RDP handshake timeout')), timeoutMs);
+    const abort = () => fail(new Error('RDP handshake cancelled'));
+    const fail = (error) => {
+      if (done) return;
+      done = true; clearTimeout(timer); signal?.removeEventListener('abort', abort);
+      if (tlsSocket) tlsSocket.destroy();
       tcpSocket.destroy();
-      reject(new Error(`Тайм-аут подключения к ${host}:${port}`));
-    });
+      reject(error);
+    };
+    signal?.addEventListener('abort', abort, {once:true});
+    if (signal?.aborted) { abort(); return; }
+    tcpSocket.once('error', fail);
+    tcpSocket.once('close', () => { if (!done) fail(new Error('RDP connection closed')); });
+    tcpSocket.once('connect', () => tcpSocket.write(x224Request));
+    function onData(chunk) {
+      received = Buffer.concat([received, chunk]);
+      if (received.length < 4) return;
+      const length = received.readUInt16BE(2);
+      if (received[0] !== 3 || received[1] !== 0 || length < 4 || length > 65535 || received.length > length) {
+        fail(new Error('Invalid X.224 response')); return;
+      }
+      if (received.length < length) return;
+      tcpSocket.removeListener('data', onData);
+      const x224Response = received;
+      // No name is sent for IP literals; identity is explicitly verified later.
+      const options = {socket:tcpSocket, rejectUnauthorized:false};
+      const secureContext = require('./rdp-ca-roots').secureContext;
+      if (secureContext) options.secureContext = secureContext;
+      if (!net.isIP(host)) options.servername = host;
+      tlsSocket = tls.connect(options, () => {
+        if (done) { tlsSocket.destroy(); return; }
+        try {
+          const certChain = extractCertChain(tlsSocket.getPeerCertificate(true));
+          done = true; clearTimeout(timer); signal?.removeEventListener('abort', abort);
+          resolve({x224Response, certChain, tlsSocket});
+        } catch (error) { fail(error); }
+      });
+      tlsSocket.on('error', error => { if (!done) fail(error); });
+      tlsSocket.once('close', () => { if (!done) fail(new Error('TLS connection closed')); });
+    }
+    tcpSocket.on('data', onData);
   });
 }
 
@@ -317,7 +327,7 @@ function handleConnection(ws) {
   ws.once('message', async (data) => {
     clearTimeout(firstMessageTimeout);
     const requestData = Buffer.isBuffer(data) ? data : Buffer.from(data);
-    let host = '?'; let port = 0;
+    let host = '?'; let port = 0; let establishedSocket;
     try {
       const request = parseRDCleanPathRequest(requestData);
       ({ host, port } = parseDestination(request.destination));
@@ -331,7 +341,7 @@ function handleConnection(ws) {
       const row = db.prepare("SELECT address, port FROM connections WHERE id = ? AND type = 'rdp'").get(ws.connectionId);
       // Check the specific selected record again, not just any allowed RDP target.
       let expectedHost = row?.address, expectedPort = row?.port || 3389;
-      if (expectedHost?.includes(':')) { const parsed = parseDestination(expectedHost); expectedHost = parsed.host; expectedPort = parsed.port; }
+      if (expectedHost?.includes(':') && !net.isIP(expectedHost)) { const parsed = parseDestination(expectedHost); expectedHost = parsed.host; expectedPort = parsed.port; }
       if (!row || normalizeHost(expectedHost) !== normalizeHost(host) || Number(expectedPort) !== Number(port)) {
         console.warn(`${logPrefix} отказ: цель не найдена среди RDP-подключений БД`);
         ws.send(buildRDCleanPathError(1, 403));
@@ -340,13 +350,36 @@ function handleConnection(ws) {
       }
 
       console.log(`${logPrefix} RDCleanPath: установка соединения…`);
-      const { x224Response, certChain, tlsSocket } = await performRDPHandshake(host, port, request.x224ConnectionRequest);
-      // The websocket may have closed or been revoked while TLS was pending.
+      const abort = new AbortController();
+      const cancelHandshake = () => abort.abort();
+      ws.once('close', cancelHandshake);
+      let handshake;
+      try {
+        handshake = await performRDPHandshake(host, port, require('./rdp-x224').sanitizeX224Request(request.x224ConnectionRequest), 15000, abort.signal);
+      } finally { ws.removeListener('close', cancelHandshake); }
+      const { x224Response, certChain, tlsSocket } = handshake;
+      establishedSocket = tlsSocket;
+      // Never send the response or relay credentials until the certificate of
+      // this exact socket has been validated against the user's pin and target.
       if (ws.readyState !== 1) { tlsSocket.destroy(); return; }
+      const current = db.prepare('SELECT disabled, must_change_password, token_version FROM users WHERE id = ?').get(ws.user.id);
+      const latest = db.prepare("SELECT address, port FROM connections WHERE id = ? AND type = 'rdp'").get(ws.connectionId);
+      let currentHost = latest?.address, currentPort = latest?.port || 3389;
+      if (currentHost?.includes(':') && !net.isIP(currentHost)) { const parsed = parseDestination(currentHost); currentHost = parsed.host; currentPort = parsed.port; }
+      if (!current || current.disabled || current.must_change_password || current.token_version !== ws.user.token_version || !latest || normalizeHost(currentHost) !== normalizeHost(host) || Number(currentPort) !== Number(port)) {
+        tlsSocket.destroy(); ws.send(buildRDCleanPathError(1, 403)); ws.close(); return;
+      }
+      const pin = require('./rdp-certificate-runtime').pins.lookup(ws.user.id, ws.connectionId);
+      const decision = require('./rdp-certificate-socket').evaluateRdpSocket({socket:tlsSocket, host, port, pin});
+      if (decision.decision !== 'accept') {
+        tlsSocket.destroy(); ws.send(buildRDCleanPathError(1, 403)); ws.close(); return;
+      }
       ws.send(buildRDCleanPathResponse(`${host}:${port}`, x224Response, certChain));
       console.log(`${logPrefix} TLS установлен, начинается ретрансляция`);
       setupRelay(ws, tlsSocket, logPrefix);
+      establishedSocket = null; // relay owns cleanup from this point
     } catch {
+      establishedSocket?.destroy();
       console.error('[rdp] ошибка шлюза при установке соединения');
       try { ws.send(buildRDCleanPathError(1, 502)); } catch { /* сокет уже закрыт */ }
       try { ws.close(); } catch { /* уже закрыт */ }

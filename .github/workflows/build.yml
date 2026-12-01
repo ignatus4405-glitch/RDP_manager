@@ -59,6 +59,11 @@ jobs:
           }
           cat test.log
 
+      - name: Проверка сертификата на настоящем Windows RDP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./server/test/integration/windows-rdp-certificate.ps1
+
       - name: Проверка нативного OLE-компонента
         if: runner.os == 'Windows'
         shell: pwsh

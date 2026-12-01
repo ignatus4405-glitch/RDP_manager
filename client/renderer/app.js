@@ -954,6 +954,22 @@ async function startEmbeddedRdp() {
   console.log(`[rdp] шлюз: ${rdpGatewayBase()}, цель: ${destination}`);
 
   try {
+    // No RDP credentials are sent to the target during the certificate probe.
+    // The gateway re-checks the actual session socket independently afterwards.
+    const certificate = await api('/rdp/certificate/inspect', { method:'POST', body:{connection_id:conn.id}, noStore:true });
+    if (!isCurrentAttempt()) return;
+    if (certificate.decision === 'confirm') {
+      if (!/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(certificate.fingerprint || '') || typeof certificate.challenge !== 'string') throw new Error('Сервер вернул некорректный отпечаток сертификата.');
+      const changed = certificate.reason === 'certificate_changed' || certificate.reason === 'target_changed';
+      const warning = changed ? 'Сертификат или адрес RDP-узла изменился! Возможна подмена сервера.' : 'Сертификат RDP-узла самоподписанный и не подтверждён центром сертификации.';
+      const old = changed && certificate.previousFingerprint ? `\n\nРанее подтверждён: ${certificate.previousHost}:${certificate.previousPort}\nSHA-256: ${certificate.previousFingerprint}` : '';
+      if (!confirm(`${warning}\n\nУзел: ${certificate.host}:${certificate.port}\nSHA-256: ${certificate.fingerprint}${old}\n\nСверьте отпечаток с администратором узла по независимому каналу. Доверять этому сертификату?`)) throw new Error('Сертификат RDP-узла не подтверждён.');
+      if (!isCurrentAttempt()) return;
+      await api('/rdp/certificate/confirm', {method:'POST', body:{connection_id:conn.id, challenge:certificate.challenge}, noStore:true});
+      if (!isCurrentAttempt()) return;
+    } else if (certificate.decision !== 'accept') {
+      throw new Error('Не удалось проверить сертификат RDP-узла. Проверьте адрес, доверие к сертификату и доступность узла.');
+    }
     const IronRDP = window.IronRDP;
     await IronRDP.init();
     if (!isCurrentAttempt()) return;

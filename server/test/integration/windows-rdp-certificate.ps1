@@ -1,0 +1,36 @@
+# Run only on an isolated disposable Windows CI runner. No firewall rule is
+# opened; the test connects over loopback. The account and registry value are
+# restored even on failure. Do not use this script on production hosts.
+$ErrorActionPreference = 'Stop'
+if (-not $env:CI -or -not $env:RUNNER_TEMP) { throw 'Disposable CI runner required' }
+$path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+$prior = (Get-ItemProperty -Path $path -Name fDenyTSConnections).fDenyTSConnections
+$name = 'rdps06ci'
+if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'Test account already exists' }
+$service = Get-Service TermService
+$wasRunning = $service.Status -eq 'Running'
+$startMode = (Get-CimInstance Win32_Service -Filter "Name='TermService'").StartMode
+try {
+  $bytes = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  $password = 'Rdp!' + [Convert]::ToBase64String($bytes) + 'Aa9'
+  $secure = ConvertTo-SecureString $password -AsPlainText -Force
+  New-LocalUser -Name $name -Password $secure -PasswordNeverExpires | Out-Null
+  # SID, not a localized group name.
+  $group = Get-LocalGroup -SID 'S-1-5-32-555'
+  Add-LocalGroupMember -Group $group.Name -Member $name
+  Set-ItemProperty -Path $path -Name fDenyTSConnections -Value 0
+  if ($startMode -eq 'Disabled') { Set-Service TermService -StartupType Manual }
+  Start-Service TermService -ErrorAction Stop
+  $env:RDP_S06_USERNAME = $name
+  $env:RDP_S06_PASSWORD = $password
+  $env:RDP_S06_WINDOWS_TEST = '1'
+  node --test server/test/integration/windows-rdp-certificate.test.js
+  if ($LASTEXITCODE -ne 0) { throw 'Windows RDP integration failed' }
+} finally {
+  Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST -ErrorAction SilentlyContinue
+  Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
+  Set-ItemProperty -Path $path -Name fDenyTSConnections -Value $prior
+  if (-not $wasRunning) { Stop-Service TermService -Force -ErrorAction SilentlyContinue }
+  if ($startMode -eq 'Disabled') { Set-Service TermService -StartupType Disabled -ErrorAction SilentlyContinue }
+}
