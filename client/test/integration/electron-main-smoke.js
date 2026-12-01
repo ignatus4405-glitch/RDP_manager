@@ -33,13 +33,22 @@ app.once('browser-window-created',(_event,window)=>{
         assert.equal(clipboardRoundtrip,'s09-clipboard-marker');
         const {generateKeyPairSync}=require('node:crypto');const {Server}=require('ssh2');
         const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
+        const remoteFiles=new Map([['/marker.txt',Buffer.from('remote marker')]]);
+        fs.writeFileSync(path.join(directory,'upload.txt'),'local marker');
         sshServer=new Server({hostKeys:[privateKey]},client=>{client.on('error',()=>{});client.on('authentication',ctx=>ctx.method==='password'&&ctx.username==='ci-user'&&ctx.password==='ci-password'?ctx.accept():ctx.reject());
           client.on('ready',()=>client.on('session',accept=>{const session=accept();session.on('pty',accept=>accept());session.on('shell',accept=>{const stream=accept();stream.on('data',data=>stream.write(data));});
-            session.on('sftp',accept=>{const s=accept();let read=false;
+            session.on('sftp',accept=>{const s=accept();let read=false,serial=0;const handles=new Map();
+              const attrs=content=>({mode:0o100644,size:content.length,uid:0,gid:0,atime:1,mtime:1});
+              const stat=(id,name)=>remoteFiles.has(name)?s.attrs(id,attrs(remoteFiles.get(name))):s.status(id,2);
               s.on('REALPATH',id=>s.name(id,[{filename:'/',longname:'/',attrs:{mode:0o40755,size:0,uid:0,gid:0,atime:1,mtime:1}}]));
               s.on('OPENDIR',id=>s.handle(id,Buffer.from('d')));
-              s.on('READDIR',id=>{if(read)return s.status(id,1);read=true;s.name(id,[{filename:'marker.txt',longname:'marker.txt',attrs:{mode:0o100644,size:3,uid:0,gid:0,atime:1,mtime:1}}]);});
-              s.on('CLOSE',id=>s.status(id,0));
+              s.on('READDIR',id=>{if(read)return s.status(id,1);read=true;s.name(id,[{filename:'marker.txt',longname:'marker.txt',attrs:attrs(remoteFiles.get('/marker.txt'))}]);});
+              s.on('LSTAT',stat);s.on('STAT',stat);
+              s.on('OPEN',(id,name,flags)=>{if(!(flags&8)&&!remoteFiles.has(name))return s.status(id,2);if(flags&16)remoteFiles.set(name,Buffer.alloc(0));const key=String(++serial);handles.set(key,name);s.handle(id,Buffer.from(key));});
+              s.on('FSTAT',(id,handle)=>s.attrs(id,attrs(remoteFiles.get(handles.get(handle.toString())))));
+              s.on('READ',(id,handle,offset,length)=>{const content=remoteFiles.get(handles.get(handle.toString()));if(offset>=content.length)return s.status(id,1);s.data(id,content.subarray(offset,offset+length));});
+              s.on('WRITE',(id,handle,offset,data)=>{const name=handles.get(handle.toString()),old=remoteFiles.get(name),next=Buffer.alloc(Math.max(old.length,offset+data.length));old.copy(next);data.copy(next,offset);remoteFiles.set(name,next);s.status(id,0);});
+              s.on('CLOSE',(id,handle)=>{handles.delete(handle.toString());s.status(id,0);});
             });
           }));});
         await new Promise(resolve=>sshServer.listen(0,'127.0.0.1',resolve));
@@ -56,12 +65,13 @@ app.once('browser-window-created',(_event,window)=>{
         const listing=await window.webContents.executeJavaScript(`(async()=>{
           let id,stop,timer;
           try { return await new Promise(async(resolve,reject)=>{
-            timer=setTimeout(()=>reject(new Error('SFTP IPC timeout')),7500);
-            stop=window.rdpManager.ssh.onEvent(event=>{if(event.id!==id)return; if(event.type==='ready') window.rdpManager.ssh.list(id,'/').then(resolve,reject); else if(event.type==='error') reject(new Error(event.message));});
+            timer=setTimeout(()=>reject(new Error('SFTP IPC timeout')),25000);
+            stop=window.rdpManager.ssh.onEvent(event=>{if(event.id!==id)return; if(event.type==='ready') (async()=>{const list=await window.rdpManager.ssh.list(id,'/');await window.rdpManager.ssh.transferBetween(id,${JSON.stringify(directory)},'/', 'upload.txt','upload');await window.rdpManager.ssh.transferBetween(id,${JSON.stringify(directory)},'/', 'marker.txt','download');return list;})().then(resolve,reject); else if(event.type==='error') reject(new Error(event.message));});
             try {id=(await window.rdpManager.ssh.open({host:'127.0.0.1',port:${port},username:'ci-user',password:'ci-password',mode:'sftp'})).id;}catch(e){reject(e);}
           }); } finally {clearTimeout(timer);stop?.();if(id) await window.rdpManager.ssh.close(id);}
         })()`);
         assert.equal(listing.path,'/');assert.equal(listing.files.length,1);assert.equal(listing.files[0].name,'marker.txt');assert.equal(listing.files[0].file,true);
+        assert.equal(remoteFiles.get('/upload.txt').toString(),'local marker');assert.equal(fs.readFileSync(path.join(directory,'marker.txt'),'utf8'),'remote marker');
         sshServer.close();sshServer=null;
       }
       foreign=new BrowserWindow({show:false,webPreferences:{preload:path.resolve(__dirname,'../../preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false}});
