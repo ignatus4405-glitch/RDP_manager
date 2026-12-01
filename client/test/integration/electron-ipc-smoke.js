@@ -7,7 +7,13 @@ const {requireWindowFrame, protectLocalWindow}=require('../../ipc-access');
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rdp-ipc-electron-'));
 const file=path.join(temporary,'smoke.html'); fs.writeFileSync(file,'<!doctype html><title>IPC test</title>');
 let active;
-ipcMain.handle('app-version',event=>{requireWindowFrame(event,active,file);return 'test-version';});
+ipcMain.handle('app-version',event=>{
+  try {requireWindowFrame(event,active,file);} catch (error) {
+    console.error('IPC frame diagnostics', JSON.stringify({sameSender:event.sender===active.webContents,sameFrame:event.senderFrame===active.webContents.mainFrame,frameURL:event.senderFrame?.url,mainURL:active.webContents.mainFrame?.url,expected:require('node:url').pathToFileURL(file).href}));
+    throw error;
+  }
+  return 'test-version';
+});
 ipcMain.handle('update-state',event=>{requireWindowFrame(event,active,file);return {phase:'idle'};});
 ipcMain.handle('server-manager-status',event=>{requireWindowFrame(event,active,file);return {state:'test'};});
 const timer=setTimeout(()=>{console.error('Electron IPC test timed out');app.exit(1);},30000);
