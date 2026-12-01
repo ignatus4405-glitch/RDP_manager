@@ -29,10 +29,9 @@ try {
   $code = $LASTEXITCODE
   $output | ForEach-Object { Write-Host $_ }
   if ($code -ne 0) {
-    $output | Select-Object -Last 60 | ForEach-Object {
-      $line = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-      Write-Host "::error::$line"
-    }
+    $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n")
+    $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    Write-Host "::error::$details"
     throw 'Windows RDP integration failed'
   }
 } finally {
