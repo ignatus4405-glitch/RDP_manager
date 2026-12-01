@@ -25,8 +25,16 @@ try {
   $env:RDP_S06_USERNAME = $name
   $env:RDP_S06_PASSWORD = $password
   $env:RDP_S06_WINDOWS_TEST = '1'
-  node --test server/test/integration/windows-rdp-certificate.test.js
-  if ($LASTEXITCODE -ne 0) { throw 'Windows RDP integration failed' }
+  $output = node --test server/test/integration/windows-rdp-certificate.test.js 2>&1
+  $code = $LASTEXITCODE
+  $output | ForEach-Object { Write-Host $_ }
+  if ($code -ne 0) {
+    $output | Select-Object -Last 60 | ForEach-Object {
+      $line = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Host "::error::$line"
+    }
+    throw 'Windows RDP integration failed'
+  }
 } finally {
   Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST -ErrorAction SilentlyContinue
   Remove-LocalUser -Name $name -ErrorAction SilentlyContinue

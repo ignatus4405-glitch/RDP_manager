@@ -62,7 +62,13 @@ jobs:
       - name: Проверка сертификата на настоящем Windows RDP
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./server/test/integration/windows-rdp-certificate.ps1
+        run: |
+          try { ./server/test/integration/windows-rdp-certificate.ps1 }
+          catch {
+            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$message"
+            throw
+          }
 
       - name: Проверка нативного OLE-компонента
         if: runner.os == 'Windows'
