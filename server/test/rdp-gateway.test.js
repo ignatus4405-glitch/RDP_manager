@@ -198,9 +198,9 @@ test('RDP handshake timeout is removed after TLS establishment', async (t) => {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { peer?.destroy(); server.close(); });
-  const { tlsSocket } = await performRDPHandshake('127.0.0.1', server.address().port, Buffer.from([1]), 200);
+  const { tlsSocket } = await performRDPHandshake('127.0.0.1', server.address().port, Buffer.from([1]), 2000);
   t.after(() => tlsSocket.destroy());
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise((resolve) => setTimeout(resolve, 2200));
   assert.equal(tlsSocket.destroyed, false);
 });
 
