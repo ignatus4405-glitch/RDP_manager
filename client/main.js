@@ -12,7 +12,7 @@ const { fileURLToPath, pathToFileURL } = require('node:url');
 const { Blob } = require('node:buffer');
 const { compareVersions, parseServiceStatus, readLogTail, serverPanelUrl } = require('./server-manager-utils');
 const { createUpdateController } = require('./update-controller');
-const { requireWindowFrame, protectLocalWindow } = require('./ipc-access');
+const { requireWindowFrame, protectLocalWindow, validateLaunchConnection } = require('./ipc-access');
 const { createLocalCredentials } = require('./local-credentials');
 const { createRdpFileWriter } = require('./rdp-file-writer');
 const { createClipboardFileSource } = require('./clipboard-file-source');
@@ -412,7 +412,7 @@ function initAutoUpdates() {
 }
 
 /* ---------- IPC ---------- */
-ipcMain.handle('launch-connection', (event, conn) => { requireClientWindow(event); return launchConnection(conn); });
+ipcMain.handle('launch-connection', (event, conn) => { requireClientWindow(event); return launchConnection(validateLaunchConnection(conn)); });
 ipcMain.handle('app-version', (event) => { requireTrustedWindow(event); return app.getVersion(); });
 /* Клипборд главного процесса: надёжно работает без разрешений renderer'а */
 ipcMain.handle('clipboard-read', (event) => { requireClientWindow(event); return clipboard.readText(); });
@@ -516,11 +516,6 @@ ipcMain.handle('open-external', (event, url) => {
   requireClientWindow(event);
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
   return Promise.resolve();
-});
-ipcMain.handle('show-error', (event, message) => {
-  requireTrustedWindow(event);
-  const parent = serverManagerWindow || mainWindow;
-  return dialog.showMessageBox(parent, { type: 'error', title: 'RDP Manager', message: String(message || 'Ошибка') });
 });
 function requireServerManager(event) {
   requireWindowFrame(event, serverManagerWindow, path.join(__dirname, 'renderer', 'server-manager.html'));

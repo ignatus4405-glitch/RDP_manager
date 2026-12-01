@@ -45,3 +45,10 @@ test('file URL serialization differences are safe, but another document or query
   assert.equal(isExpectedDocument('https://example.test/page.html',file),false);
   assert.equal(isExpectedDocument(pathToFileURL(path.join(__dirname,'other.html')).href,file),false);
 });
+
+test('external launch accepts only validated structured parameters', () => {
+  const {validateLaunchConnection}=require('../ipc-access');
+  assert.deepEqual(validateLaunchConnection({type:'rdp',address:' server ',username:'alice',port:3390}),{type:'rdp',address:'server',name:'server',username:'alice',port:3390});
+  assert.equal(validateLaunchConnection({type:'anydesk',address:'123'}).port,3389);
+  for(const value of [null,{},[],{type:'rdp',address:'x',port:'3389'},{type:'rdp',address:'x',port:65536},{type:'rdp',address:'x\n/y'},{type:'rdp',address:'x',username:{}},{type:'web',address:'x'}]) assert.throws(()=>validateLaunchConnection(value));
+});

@@ -24,4 +24,16 @@ function protectLocalWindow(window, expectedFile) {
     window.webContents.on(name, (event, target) => { if (!isExpectedDocument(target, expectedFile)) event.preventDefault(); });
   }
 }
-module.exports = { requireWindowFrame, protectLocalWindow, isExpectedDocument };
+function validateLaunchConnection(conn) {
+  if (!conn || typeof conn !== 'object' || Array.isArray(conn) ||
+      !['rdp', 'anydesk', 'rustdesk'].includes(conn.type) ||
+      typeof conn.address !== 'string' || !conn.address.trim() || conn.address.length > 300 ||
+      /[\x00-\x1f\x7f]/.test(conn.address) ||
+      (conn.name != null && (typeof conn.name !== 'string' || conn.name.length > 300 || /[\x00-\x1f\x7f]/.test(conn.name))) ||
+      (conn.username != null && (typeof conn.username !== 'string' || conn.username.length > 256 || /[\x00-\x1f\x7f]/.test(conn.username))) ||
+      (conn.port != null && (!Number.isInteger(conn.port) || conn.port < 1 || conn.port > 65535))) {
+    throw new TypeError('Некорректные параметры подключения.');
+  }
+  return {type:conn.type, address:conn.address.trim(), name:conn.name || conn.address.trim(), username:conn.username || '', port:conn.port ?? 3389};
+}
+module.exports = { requireWindowFrame, protectLocalWindow, isExpectedDocument, validateLaunchConnection };
