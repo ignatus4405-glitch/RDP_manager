@@ -23,3 +23,13 @@ test('certificate decisions are fail-closed and changes override CA trust', () =
   assert.equal(decide({raw:Buffer.from('invalid'), authorized:true}).reason, 'invalid_certificate');
   assert.equal(normalizeFingerprint('11:22'), null);
 });
+
+
+test('a self-signed non-CA Windows-style leaf can be confirmed', () => {
+  const cert=new X509Certificate(fs.readFileSync(path.join(__dirname,'fixtures/rdp-selfsigned-leaf.pem')));
+  assert.equal(cert.checkIssued(cert),false); // CA:FALSE is normal for an RDP leaf
+  assert.equal(cert.verify(cert.publicKey),true);
+  const now=Date.parse(cert.validFrom)+1000;
+  assert.equal(evaluate({raw:cert.raw,authorizationError:'DEPTH_ZERO_SELF_SIGNED_CERT',now}).decision,'confirm');
+  assert.equal(evaluate({raw:cert.raw,authorizationError:'CERT_REVOKED',now}).decision,'reject');
+});
