@@ -22,6 +22,9 @@ app.whenReady().then(async()=>{
     const preload=path.resolve(__dirname,mode==='client'?'../../preload.js':'../../preload-server-manager.js');
     active=new BrowserWindow({show:false,webPreferences:{preload,sandbox:true,contextIsolation:true,nodeIntegration:false}});
     protectLocalWindow(active,file);
+    for (const type of ['will-navigate','will-redirect']) active.webContents.on(type, (_event,target)=>console.log('Navigation diagnostic',mode,type,String(target)));
+    active.webContents.on('did-fail-load',(_event,code,description,url,main)=>console.log('Load diagnostic',mode,code,description,url,main));
+    console.log('Loading Electron test',mode);
     await active.loadFile(file);
     const result=await active.webContents.executeJavaScript(`(async()=>({
       bridge:typeof window.rdpManager, process:typeof window.process, require:typeof window.require,
