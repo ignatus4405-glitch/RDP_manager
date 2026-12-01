@@ -33,3 +33,15 @@ test('local privileged windows deny remote navigation, redirects and new windows
     listeners[type](event, 'https://evil.invalid/'); assert.equal(prevented,true);
   }
 });
+
+test('file URL serialization differences are safe, but another document or query is refused', () => {
+  const { isExpectedDocument }=require('../ipc-access');
+  const file=path.join(__dirname, 'RUNNER~1', 'page.html');
+  const url=pathToFileURL(file).href;
+  assert.equal(isExpectedDocument(url,file),true);
+  assert.equal(isExpectedDocument(url.replace(/%7E/gi,'~'),file),true);
+  assert.equal(isExpectedDocument(url+'?other=1',file),false);
+  assert.equal(isExpectedDocument(url+'#fragment',file),false);
+  assert.equal(isExpectedDocument('https://example.test/page.html',file),false);
+  assert.equal(isExpectedDocument(pathToFileURL(path.join(__dirname,'other.html')).href,file),false);
+});
