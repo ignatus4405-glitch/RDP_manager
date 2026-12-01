@@ -7,6 +7,8 @@ const {requireWindowFrame, protectLocalWindow}=require('../../ipc-access');
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rdp-ipc-electron-'));
 const file=path.join(temporary,'smoke.html'); fs.writeFileSync(file,'<!doctype html><title>IPC test</title>');
 let active;
+// Keep the harness alive between the two independent windows.
+app.on('window-all-closed', () => {});
 ipcMain.handle('app-version',event=>{
   try {requireWindowFrame(event,active,file);} catch (error) {
     console.error('IPC frame diagnostics', JSON.stringify({sameSender:event.sender===active.webContents,sameFrame:event.senderFrame===active.webContents.mainFrame,frameURL:event.senderFrame?.url,mainURL:active.webContents.mainFrame?.url,expected:require('node:url').pathToFileURL(file).href}));
