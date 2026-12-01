@@ -270,6 +270,25 @@ router.delete('/users/:id', requireAuth, requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+// Never accept host, port, user or fingerprint from the client: resolve the
+// selected connection and identity again on the server.
+router.post('/rdp/certificate/inspect', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const connectionId = req.body?.connection_id;
+  if (!Number.isSafeInteger(connectionId) || connectionId < 1) return res.status(400).json({error:'Некорректное подключение.'});
+  const result = await require('./rdp-certificate-runtime').service.inspect({userId:req.user.id, tokenVersion:req.user.tokenVersion, connectionId, ip:req.socket.remoteAddress || ''});
+  if (!currentCaller(req, res)) return;
+  return res.json(result);
+}));
+router.post('/rdp/certificate/confirm', requireAuth, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const connectionId = req.body?.connection_id, challenge = req.body?.challenge;
+  if (!Number.isSafeInteger(connectionId) || connectionId < 1 || typeof challenge !== 'string' || challenge.length > 128) return res.status(400).json({error:'Некорректное подтверждение.'});
+  const result = require('./rdp-certificate-runtime').service.confirm({userId:req.user.id, tokenVersion:req.user.tokenVersion, connectionId, ip:req.socket.remoteAddress || ''}, challenge);
+  if (!result.ok) return res.status(409).json({error:'Подтверждение устарело или параметры подключения изменились. Повторите проверку.'});
+  return res.json({ok:true});
+});
+
 // Ticket is bound to the authenticated user, exact connection and socket peer.
 router.post('/rdp/ticket', requireAuth, (req, res) => {
   res.set('Cache-Control', 'no-store');

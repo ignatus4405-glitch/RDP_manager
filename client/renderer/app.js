@@ -954,6 +954,10 @@ async function startEmbeddedRdp() {
   console.log(`[rdp] шлюз: ${rdpGatewayBase()}, цель: ${destination}`);
 
   try {
+    const certificateVerified = await window.verifyRdpCertificate({
+      connectionId:conn.id, request:api, prompt:window.confirm.bind(window), isCurrent:isCurrentAttempt,
+    });
+    if (!certificateVerified) return;
     const IronRDP = window.IronRDP;
     await IronRDP.init();
     if (!isCurrentAttempt()) return;
