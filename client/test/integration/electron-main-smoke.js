@@ -1,15 +1,17 @@
 'use strict';
 // Exercise actual application main.js, renderer and preload on a disposable
 // Windows runner. This is a smoke test, not a substitute for RDP/SFTP GUI tests.
-const {app,BrowserWindow}=require('electron');
+const {app,BrowserWindow,dialog}=require('electron');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
 const manager=process.env.RDP_S09_MANAGER==='1';
 if(manager) process.argv.push('--server-manager');
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rdp-main-ipc-'));
 const foreignFile=path.join(directory,'foreign.html');fs.writeFileSync(foreignFile,'<!doctype html><title>Foreign</title>');
-let main, foreign;
+let main, foreign, sshServer;
+// This dedicated loopback test automatically accepts its ephemeral SSH key.
+if (!manager) dialog.showMessageBox = async () => ({response:1});
 const timeout=setTimeout(()=>{console.error('Main Electron IPC smoke timed out');app.exit(1);},45000);
-function cleanup(code){clearTimeout(timeout);foreign?.destroy();main?.destroy();try{fs.rmSync(directory,{recursive:true,force:true});}catch{}app.exit(code);}
+function cleanup(code){clearTimeout(timeout);sshServer?.close();foreign?.destroy();main?.destroy();try{fs.rmSync(directory,{recursive:true,force:true});}catch{}app.exit(code);}
 app.once('browser-window-created',(_event,window)=>{
   main=window;
   window.webContents.once('did-finish-load',async()=>{
@@ -24,7 +26,27 @@ app.once('browser-window-created',(_event,window)=>{
       }))()`);
       assert.equal(result.version,app.getVersion());assert.ok(result.state);assert.equal(result.button,true);
       if(manager){assert.equal(result.service,'object');assert.equal(result.ssh,'undefined');assert.equal(typeof result.status,'object');}
-      else {assert.equal(result.service,'undefined');assert.equal(result.ssh,'object');assert.equal(result.clipboard,'string');assert.equal(result.virtual,'boolean');}
+      else {
+        assert.equal(result.service,'undefined');assert.equal(result.ssh,'object');assert.equal(result.clipboard,'string');assert.equal(result.virtual,'boolean');
+        // The runner is disposable; restore its clipboard after exercising both IPC calls.
+        const clipboardRoundtrip=await window.webContents.executeJavaScript(`(async()=>{const old=await window.rdpManager.readClipboard(); try {await window.rdpManager.writeClipboard('s09-clipboard-marker'); return await window.rdpManager.readClipboard();} finally {await window.rdpManager.writeClipboard(old);}})()`);
+        assert.equal(clipboardRoundtrip,'s09-clipboard-marker');
+        const {generateKeyPairSync}=require('node:crypto');const {Server}=require('ssh2');
+        const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
+        sshServer=new Server({hostKeys:[privateKey]},client=>{client.on('error',()=>{});client.on('authentication',ctx=>ctx.method==='password'&&ctx.username==='ci-user'&&ctx.password==='ci-password'?ctx.accept():ctx.reject());
+          client.on('ready',()=>client.on('session',accept=>{const session=accept();session.on('pty',accept=>accept());session.on('shell',accept=>{const stream=accept();stream.on('data',data=>stream.write(data));});}));});
+        await new Promise(resolve=>sshServer.listen(0,'127.0.0.1',resolve));
+        const port=sshServer.address().port;
+        const echoed=await window.webContents.executeJavaScript(`(async()=>{
+          let id, stop; const timeout=setTimeout(()=>stop?.(),8000);
+          try { return await new Promise(async(resolve,reject)=>{
+            stop=window.rdpManager.ssh.onEvent(event=>{if(event.id!==id)return; if(event.type==='ready') window.rdpManager.ssh.write(id,'s09-ssh-marker').catch(reject); else if(event.type==='data') resolve(new TextDecoder().decode(event.bytes)); else if(event.type==='error') reject(new Error(event.message));});
+            try {id=(await window.rdpManager.ssh.open({host:'127.0.0.1',port:${port},username:'ci-user',password:'ci-password',mode:'ssh'})).id;}catch(e){reject(e);}
+            setTimeout(()=>reject(new Error('SSH IPC timeout')),7500);
+          }); } finally {clearTimeout(timeout);stop?.(); if(id) await window.rdpManager.ssh.close(id);}
+        })()`);
+        assert.equal(echoed,'s09-ssh-marker');sshServer.close();sshServer=null;
+      }
       foreign=new BrowserWindow({show:false,webPreferences:{preload:path.resolve(__dirname,'../../preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false}});
       await foreign.loadFile(foreignFile);
       const denied=await foreign.webContents.executeJavaScript(`(async()=>{try {await window.rdpManager.readClipboard();return false;}catch{return true;}})()`);
