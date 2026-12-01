@@ -142,6 +142,20 @@ jobs:
             exit 1
           }
 
+      - name: Проверка страниц приложения с sandbox в настоящем Electron
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:RDP_S09_FULL_PAGES = '1'
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-ipc-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 40 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
       - name: Проверка NSIS-плагина с настоящим SEA
         if: runner.os == 'Windows'
         shell: pwsh
