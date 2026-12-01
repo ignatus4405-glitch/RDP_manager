@@ -41,7 +41,7 @@ function evaluateRdpCertificate({ raw, authorized, authorizationError, pin, now 
   if (authorizationError === 'DEPTH_ZERO_SELF_SIGNED_CERT') {
     try {
       // checkIssued requires CA signing permissions and rejects ordinary RDP
-      // leaf certificates (CA:FALSE). Verify its self-signature directly.
+      // leaf certificates without keyCertSign. Verify the self-signature directly.
       if (cert.subject === cert.issuer && cert.verify(cert.publicKey)) return { decision: 'confirm', reason: 'self_signed', fingerprint };
     } catch { /* fail closed */ }
   }

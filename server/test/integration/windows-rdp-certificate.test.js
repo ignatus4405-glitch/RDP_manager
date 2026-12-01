@@ -30,6 +30,7 @@ test('real Windows RDP TLS approval and IronRDP login via gateway', {timeout:900
     const details={reason:inspect.reason,tlsError:tlsSocket.authorizationError,issuerMatches:cert.checkIssued(cert),signatureMatches:cert.verify(cert.publicKey),selfIssuer:peer.issuerCertificate===peer};
     tlsSocket.destroy(); assert.fail('Windows certificate diagnostics: '+JSON.stringify(details));
   }
+  assert.equal(inspect.decision, 'confirm', 'The runner should use a self-signed Windows RDP certificate');
   if(inspect.decision==='confirm'){
     assert.match(inspect.fingerprint,/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/);
     assert.equal((await post('/rdp/certificate/confirm',{connection_id:id,challenge:inspect.challenge})).status,200);
