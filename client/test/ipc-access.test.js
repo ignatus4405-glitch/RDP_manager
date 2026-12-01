@@ -19,3 +19,17 @@ test('only the expected window, document and top-level frame can access IPC', ()
   assert.throws(() => requireWindowFrame(event, null, file));
   assert.throws(() => requireWindowFrame(event, { ...window, isDestroyed: () => true }, file));
 });
+
+test('local privileged windows deny remote navigation, redirects and new windows', () => {
+  const { protectLocalWindow } = require('../ipc-access');
+  const file = path.join(__dirname, '../renderer/index.html');
+  const listeners = {}; let openHandler;
+  const contents = {on(name, cb) {listeners[name] = cb;}, setWindowOpenHandler(cb) {openHandler = cb;}};
+  protectLocalWindow({webContents:contents}, file);
+  assert.deepEqual(openHandler({url:'https://evil.invalid'}), {action:'deny'});
+  for (const type of ['will-navigate', 'will-redirect']) {
+    let prevented=false; const event={preventDefault() { prevented=true; }};
+    listeners[type](event, pathToFileURL(file).href); assert.equal(prevented,false);
+    listeners[type](event, 'https://evil.invalid/'); assert.equal(prevented,true);
+  }
+});

@@ -11,6 +11,7 @@ const pkg = require('../package.json');
 
 test('electron-builder includes ipc-access in the application archive', () => {
   assert.ok(pkg.build.files.includes('ipc-access.js'));
+  assert.ok(pkg.build.files.includes('preload-server-manager.js'));
 });
 
 test('archive check catches a missing transitive dependency', async (t) => {
@@ -20,9 +21,10 @@ test('archive check catches a missing transitive dependency', async (t) => {
   fs.writeFileSync(path.join(source, 'main.js'), "require('./helper');\n");
   fs.writeFileSync(path.join(source, 'helper.js'), "require('./ipc-access');\n");
   fs.writeFileSync(path.join(source, 'preload.js'), "require('electron');\n");
+  fs.writeFileSync(path.join(source, 'preload-server-manager.js'), "require('electron');\n");
   const broken = path.join(dir, 'broken.asar'); await finished(await asar.createPackage(source, broken));
   assert.throws(() => checkArchive(broken), /ipc-access.*helper\.js/);
   fs.writeFileSync(path.join(source, 'ipc-access.js'), 'module.exports = {};\n');
   const good = path.join(dir, 'good.asar'); await finished(await asar.createPackage(source, good));
-  assert.deepEqual([...checkArchive(good)].sort(), ['helper.js', 'ipc-access.js', 'main.js', 'preload.js']);
+  assert.deepEqual([...checkArchive(good)].sort(), ['helper.js', 'ipc-access.js', 'main.js', 'preload-server-manager.js', 'preload.js']);
 });

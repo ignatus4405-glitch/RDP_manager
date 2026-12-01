@@ -23,7 +23,7 @@ function checkArchive(archive) {
       visit(resolved, file);
     }
   }
-  for (const entry of ['main.js', 'preload.js']) visit(entry);
+  for (const entry of ['main.js', 'preload.js', 'preload-server-manager.js']) visit(entry);
   return visited;
 }
 
