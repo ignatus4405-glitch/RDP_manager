@@ -17,6 +17,9 @@ ${StrStr}
 !define RDP_SERVER_PAYLOAD "${BUILD_RESOURCES_DIR}\server-payload"
 
 Var RdpDataDirectory
+!ifdef BUILD_UNINSTALLER
+Var RdpRemovalSafety
+!endif
 !ifndef BUILD_UNINSTALLER
 Var RdpInstallClient
 Var RdpInstallServer
@@ -32,6 +35,16 @@ Var RdpAdminPassword
 Var RdpPasswordInput
 Var RdpPasswordConfirm
 !endif
+
+; Silent updates must never block on an invisible error dialog.
+!macro RdpInstallError MESSAGE
+  ${If} ${Silent}
+    SetErrorLevel 1
+    DetailPrint "${MESSAGE}"
+  ${Else}
+    MessageBox MB_ICONSTOP "${MESSAGE}"
+  ${EndIf}
+!macroend
 
 ; Override electron-builder's ShowInstDetails nevershow so the fixed stage
 ; labels are visible once custom installation begins. No disk log is created.
@@ -50,6 +63,51 @@ Var RdpPasswordConfirm
     StrCpy $RdpDataDirectory "${RDP_SERVER_DB}"
   ${EndIf}
   StrCpy $RdpPreviousDataDirectory "$RdpDataDirectory"
+  ; electron-builder invokes the previous uninstaller before customInstall.
+  ; Older uninstallers may recursively delete their install directory, so check
+  ; each registered old location before invoking them, including silent upgrades.
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\check-removal-safety.ps1 "${BUILD_RESOURCES_DIR}\..\installer\check-removal-safety.ps1"
+  File /oname=$PLUGINSDIR\upgrade-service-helper.ps1 "${BUILD_RESOURCES_DIR}\..\installer\upgrade-service-helper.ps1"
+  File /oname=$PLUGINSDIR\prepare-server-service-legacy.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service-legacy.ps1"
+  File /oname=$PLUGINSDIR\prepare-server-service-fixed.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service.ps1"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpPreviousDataDirectory") i .r0'
+  ReadRegStr $R3 HKLM "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  ReadRegStr $R4 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  ${ForEach} $R5 0 1 + 1
+    ${If} $R5 == 0
+      StrCpy $R6 $R3
+    ${Else}
+      StrCpy $R6 $R4
+    ${EndIf}
+    ${If} $R6 != ""
+      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$R6") i .r0'
+      nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+      Pop $0
+      Pop $1
+      StrCpy $2 $1 4
+      ${If} $0 != 0
+      ${OrIf} $2 != "SAFE"
+        ${IfNot} ${Silent}
+          !insertmacro RdpInstallError "Установка остановлена до удаления старых файлов: данные могут находиться в папке программы или её не удалось проверить. Данные сохранены: $RdpPreviousDataDirectory. Сделайте резервную копию и обратитесь к инструкции."
+        ${EndIf}
+        SetErrorLevel 1
+        Abort
+      ${EndIf}
+      ; Old v1.4.38 uninstaller calls its installed helper. Replace only the
+      ; exact known version so PowerShell can load System.ServiceProcess.
+      nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\upgrade-service-helper.ps1"'
+      Pop $0
+      Pop $1
+      ${If} $0 != 0
+        ${IfNot} ${Silent}
+          !insertmacro RdpInstallError "Не удалось подготовить безопасное обновление старой службы. Данные сохранены."
+        ${EndIf}
+        SetErrorLevel 1
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${Next}
   ReadRegStr $0 HKLM "${RDP_COMPONENTS_KEY}" "ClientInstalled"
   ReadRegStr $1 HKLM "${RDP_COMPONENTS_KEY}" "ServerInstalled"
   StrCpy $RdpHadServer $1
@@ -170,7 +228,7 @@ Function RdpPasswordPageLeave
   StrCmpS $RdpAdminPassword $0 rdp_password_match
   StrCpy $RdpAdminPassword ""
   StrCpy $0 ""
-  MessageBox MB_ICONSTOP "Пароли не совпадают."
+  !insertmacro RdpInstallError "Пароли не совпадают."
   Abort
   rdp_password_match:
   StrCpy $0 ""
@@ -178,7 +236,7 @@ Function RdpPasswordPageLeave
     StrLen $0 $RdpAdminPassword
     ${If} $0 < 12
       StrCpy $RdpAdminPassword ""
-      MessageBox MB_ICONSTOP "Пароль должен содержать не менее 12 символов."
+      !insertmacro RdpInstallError "Пароль должен содержать не менее 12 символов."
       Abort
     ${EndIf}
   ${EndIf}
@@ -213,7 +271,7 @@ Function RdpComponentsPageLeave
   ${NSD_GetText} $RdpDataDirectoryInput $RdpDataDirectory
   ${If} $RdpInstallServer == "1"
     ${If} $RdpDataDirectory == ""
-      MessageBox MB_ICONSTOP "Укажите папку для базы и ключа серверной части."
+      !insertmacro RdpInstallError "Укажите папку для базы и ключа серверной части."
       Abort
     ${EndIf}
     ; Только абсолютные пути на дисках; корень диска не подходит.
@@ -221,18 +279,18 @@ Function RdpComponentsPageLeave
     StrCpy $1 $RdpDataDirectory 1 2
     ${If} $0 != ":"
     ${OrIf} $1 != "\"
-      MessageBox MB_ICONSTOP "Выберите абсолютный путь на локальном диске."
+      !insertmacro RdpInstallError "Выберите абсолютный путь на локальном диске."
       Abort
     ${EndIf}
     GetFullPathName $RdpDataDirectory "$RdpDataDirectory"
     StrLen $0 $RdpDataDirectory
     ${If} $0 <= 3
-      MessageBox MB_ICONSTOP "Выберите отдельную папку, а не корень диска."
+      !insertmacro RdpInstallError "Выберите отдельную папку, а не корень диска."
       Abort
     ${EndIf}
     ${StrStr} $0 "$RdpDataDirectory" "%"
     ${If} $0 != ""
-      MessageBox MB_ICONSTOP "Путь не должен содержать знак процента (%). Выберите другую папку."
+      !insertmacro RdpInstallError "Путь не должен содержать знак процента (%). Выберите другую папку."
       Abort
     ${EndIf}
   ${EndIf}
@@ -259,11 +317,11 @@ FunctionEnd
         ClearErrors
         CopyFiles /SILENT "${RDP_LEGACY_SERVER}\data\*.*" "$1"
         ${If} ${Errors}
-          MessageBox MB_ICONSTOP "Не удалось перенести базу и ключ старого сервера. Старые данные сохранены в Program Files; исправьте доступ и повторите установку."
+          !insertmacro RdpInstallError "Не удалось перенести базу и ключ старого сервера. Старые данные сохранены в Program Files; исправьте доступ и повторите установку."
           Abort
         ${EndIf}
         ${IfNot} ${FileExists} "$1\rdp-manager.db"
-          MessageBox MB_ICONSTOP "После переноса не найдена база старого сервера. Старые данные сохранены; повторите установку."
+          !insertmacro RdpInstallError "После переноса не найдена база старого сервера. Старые данные сохранены; повторите установку."
           Abort
         ${EndIf}
       ${EndIf}
@@ -289,8 +347,59 @@ FunctionEnd
 !macro customInstall
   SetDetailsView show
   !insertmacro RdpInstallStage "Начало настройки компонентов (распаковка приложения завершена)."
+  ${If} $RdpInstallServer == "1"
+    ; Never rewrite permissions on an existing directory. The helper creates a
+    ; new directory with its protected ACL in the same operation.
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\prepare-data-directory.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-data-directory.ps1"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpDataDirectory") i .r0'
+    !insertmacro RdpInstallStage "Проверка доступа к каталогу данных."
+    nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-data-directory.ps1"'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      !insertmacro RdpInstallError "Не удалось безопасно подготовить каталог данных. Существующие файлы не удалялись."
+      Abort
+    ${EndIf}
+    ${If} $1 == ""
+      !insertmacro RdpInstallError "Не удалось проверить каталог данных. Существующие файлы не удалялись."
+      Abort
+    ${EndIf}
+    ; For an existing directory no ACL change is made; the administrator must
+    ; check that the server data is not accessible to untrusted accounts.
+    ${IfNot} ${Silent}
+      ${StrStr} $0 "$1" "EXISTING"
+      ${If} $0 != ""
+        MessageBox MB_ICONEXCLAMATION "Каталог данных уже существует; его права доступа не изменялись.$\r$\nПроверьте, что база и ключи доступны только доверенным администраторам и службе: $RdpDataDirectory"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
   ; Переносим старую самостоятельную Windows-установку перед применением выбора компонентов.
   !insertmacro RdpInstallStage "Проверка и перенос старого сервера."
+  ${If} ${FileExists} "${RDP_LEGACY_SERVER}\rdp-manager-server.exe"
+    ; Legacy migration removes selected legacy files and its web directory.
+    ; Refuse it if either data location might overlap that directory.
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\check-removal-safety.ps1 "${BUILD_RESOURCES_DIR}\..\installer\check-removal-safety.ps1"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "${RDP_LEGACY_SERVER}") i .r0'
+    ${ForEach} $R5 0 1 + 1
+      ${If} $R5 == 0
+        StrCpy $R6 $RdpPreviousDataDirectory
+      ${Else}
+        StrCpy $R6 $RdpDataDirectory
+      ${EndIf}
+      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$R6") i .r0'
+      nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+      Pop $0
+      Pop $1
+      StrCpy $2 $1 4
+      ${If} $0 != 0
+      ${OrIf} $2 != "SAFE"
+        !insertmacro RdpInstallError "Перенос старого сервера остановлен: расположение данных невозможно безопасно отделить от старой программы. Файлы сохранены: $R6."
+        Abort
+      ${EndIf}
+    ${Next}
+  ${EndIf}
   !insertmacro migrateLegacyServer
   !insertmacro RdpInstallStage "Проверка старого сервера завершена."
   ; electron-builder уже распаковал приложение. Добавляем серверный комплект только по выбору пользователя.
@@ -298,15 +407,15 @@ FunctionEnd
     ; The previous uninstaller may have left the service registered. Stop it
     ; before replacing the wrapper/server and refuse an unrelated service name.
     InitPluginsDir
-    File /oname=$PLUGINSDIR\prepare-server-service.ps1 "${BUILD_RESOURCES_DIR}\prepare-server-service.ps1"
-    File /oname=$PLUGINSDIR\register-server-service.ps1 "${BUILD_RESOURCES_DIR}\register-server-service.ps1"
+    File /oname=$PLUGINSDIR\prepare-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service.ps1"
+    File /oname=$PLUGINSDIR\register-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\register-server-service.ps1"
     System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
     !insertmacro RdpInstallStage "Проверка и остановка службы сервера."
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-server-service.ps1"'
     Pop $0
     Pop $1
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось безопасно остановить службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
+      !insertmacro RdpInstallError "Не удалось безопасно остановить службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
     !insertmacro RdpInstallStage "Копирование файлов серверного компонента."
@@ -314,8 +423,8 @@ FunctionEnd
     File "${RDP_SERVER_PAYLOAD}\rdp-manager-server.exe"
     File "${RDP_SERVER_PAYLOAD}\RDPManagerServer.exe"
     File "${RDP_SERVER_PAYLOAD}\RDPManagerServer.xml"
-    File "${BUILD_RESOURCES_DIR}\prepare-server-service.ps1"
-    File "${BUILD_RESOURCES_DIR}\configure-server-data.ps1"
+    File "${BUILD_RESOURCES_DIR}\..\installer\prepare-server-service.ps1"
+    File "${BUILD_RESOURCES_DIR}\..\installer\configure-server-data.ps1"
     File "${RDP_SERVER_PAYLOAD}\WinSW-LICENSE.txt"
     File "${RDP_SERVER_PAYLOAD}\server-version.txt"
     SetOutPath "$INSTDIR\server\web"
@@ -327,24 +436,24 @@ FunctionEnd
     ${If} $RdpPreviousDataDirectory != $RdpDataDirectory
     ${AndIf} ${FileExists} "$RdpPreviousDataDirectory\rdp-manager.db"
       ${If} ${FileExists} "$RdpDataDirectory\rdp-manager.db"
-        MessageBox MB_ICONSTOP "В выбранной папке уже есть база. Выберите пустую папку, чтобы не потерять существующие данные."
+        !insertmacro RdpInstallError "В выбранной папке уже есть база. Выберите пустую папку, чтобы не потерять существующие данные."
         Abort
       ${EndIf}
       CreateDirectory "$RdpDataDirectory"
       ClearErrors
       CopyFiles /SILENT "$RdpPreviousDataDirectory\*.*" "$RdpDataDirectory"
       ${If} ${Errors}
-        MessageBox MB_ICONSTOP "Не удалось скопировать данные сервера. Исходные файлы сохранены."
+        !insertmacro RdpInstallError "Не удалось скопировать данные сервера. Исходные файлы сохранены."
         Abort
       ${EndIf}
       ${IfNot} ${FileExists} "$RdpDataDirectory\rdp-manager.db"
-        MessageBox MB_ICONSTOP "Не удалось проверить копию базы. Исходные файлы сохранены."
+        !insertmacro RdpInstallError "Не удалось проверить копию базы. Исходные файлы сохранены."
         Abort
       ${EndIf}
     ${EndIf}
     CreateDirectory "$RdpDataDirectory"
     ${IfNot} ${FileExists} "$RdpDataDirectory\."
-      MessageBox MB_ICONSTOP "Не удалось создать папку базы данных."
+      !insertmacro RdpInstallError "Не удалось создать папку базы данных."
       Abort
     ${EndIf}
     CreateDirectory "${RDP_SERVER_DATA}\logs"
@@ -356,7 +465,7 @@ FunctionEnd
     nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\server\configure-server-data.ps1"'
     Pop $0
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось настроить путь базы для службы (код $0)."
+      !insertmacro RdpInstallError "Не удалось настроить путь базы для службы (код $0)."
       Abort
     ${EndIf}
 
@@ -368,7 +477,7 @@ FunctionEnd
     Pop $0
     ${If} $0 == "2"
       ${If} $RdpAdminPassword == ""
-        MessageBox MB_ICONSTOP "Для новой базы требуется пароль admin. Запустите установщик с интерфейсом и задайте пароль на странице настройки."
+        !insertmacro RdpInstallError "Для новой базы требуется пароль admin. Запустите установщик с интерфейсом и задайте пароль на странице настройки."
         Abort
       ${EndIf}
       !insertmacro RdpInstallStage "Первоначальная настройка администратора."
@@ -376,14 +485,14 @@ FunctionEnd
       Pop $0
       StrCpy $RdpAdminPassword ""
       ${If} $0 == "3"
-        MessageBox MB_ICONSTOP "Пароль не соответствует политике безопасности. Выберите другой пароль и повторите установку; база и ключи сохраняются."
+        !insertmacro RdpInstallError "Пароль не соответствует политике безопасности. Выберите другой пароль и повторите установку; база и ключи сохраняются."
         Abort
       ${EndIf}
     ${Else}
       StrCpy $RdpAdminPassword ""
     ${EndIf}
     ${If} $0 != "0"
-      MessageBox MB_ICONSTOP "Не удалось завершить первоначальную настройку (результат $0). Служба не запущена; данные сохранены."
+      !insertmacro RdpInstallError "Не удалось завершить первоначальную настройку (результат $0). Служба не запущена; данные сохранены."
       Abort
     ${EndIf}
 
@@ -396,7 +505,7 @@ FunctionEnd
     Pop $0
     Pop $1
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось зарегистрировать службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
+      !insertmacro RdpInstallError "Не удалось зарегистрировать службу RDP Manager Server (код $0). Закройте консоль служб и повторите установку.$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
     !insertmacro RdpInstallStage "Настройка брандмауэра и запуск службы."
@@ -404,21 +513,26 @@ FunctionEnd
     ExecWait 'netsh advfirewall firewall add rule name="${RDP_FIREWALL_RULE}" dir=in action=allow protocol=TCP localport=8720' $0
     ExecWait '"$INSTDIR\server\RDPManagerServer.exe" start' $0
     ${If} $0 != 0
-      MessageBox MB_ICONEXCLAMATION "Служба установлена, но не запустилась (код $0). Откройте управление сервером и проверьте журнал."
+      ${IfNot} ${Silent}
+        MessageBox MB_ICONEXCLAMATION "Служба установлена, но не запустилась (код $0). Откройте управление сервером и проверьте журнал."
+      ${EndIf}
     ${EndIf}
   ${Else}
     ; Новые версии сохраняют регистрацию службы при обновлении. Если пользователь
     ; явно снял серверный компонент, удаляем только проверенную службу.
     ${If} $RdpHadServer == "1"
       InitPluginsDir
-      File /oname=$PLUGINSDIR\remove-server-service.ps1 "${BUILD_RESOURCES_DIR}\remove-server-service.ps1"
+      File /oname=$PLUGINSDIR\remove-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\remove-server-service.ps1"
       System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
       nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\remove-server-service.ps1"'
       Pop $0
       Pop $1
       ${If} $0 != 0
-        MessageBox MB_ICONSTOP "Не удалось удалить службу сервера (код $0).$\r$\n$\r$\nПодробности: $1"
+        !insertmacro RdpInstallError "Не удалось удалить службу сервера (код $0).$\r$\n$\r$\nПодробности: $1"
         Abort
+      ${EndIf}
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONINFORMATION "Серверный компонент удалён. База и ключи сохранены: $RdpPreviousDataDirectory$\r$\nЖурналы сохранены в ${RDP_SERVER_DATA}\logs."
       ${EndIf}
     ${EndIf}
     ExecWait 'netsh advfirewall firewall delete rule name="${RDP_FIREWALL_RULE}"' $0
@@ -457,6 +571,42 @@ FunctionEnd
 !macroend
 
 !macro customUnInstall
+  ; electron-builder also supports --delete-app-data even when disabled in the
+  ; build config. A chosen server data path can be inside that tree; refuse the
+  ; flag before touching the service or allowing any recursive deletion.
+  ClearErrors
+  ${GetParameters} $R0
+  ${GetOptions} $R0 "--delete-app-data" $R1
+  ${IfNot} ${Errors}
+    !insertmacro RdpInstallError "Удаление с параметром --delete-app-data отключено для защиты базы и ключей. Данные не изменены."
+    Abort
+  ${EndIf}
+  ; Decide before stopping/removing anything. Fail closed on unknown paths,
+  ; junctions, inaccessible trees, or data anywhere inside the install tree.
+  ReadRegStr $RdpDataDirectory HKLM "${RDP_COMPONENTS_KEY}" "ServerDataDir"
+  ${If} $RdpDataDirectory == ""
+    StrCpy $RdpDataDirectory "${RDP_SERVER_DB}"
+  ${EndIf}
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\check-removal-safety.ps1 "${BUILD_RESOURCES_DIR}\..\installer\check-removal-safety.ps1"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DATA", w "$RdpDataDirectory") i .r0'
+  nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+  Pop $0
+  Pop $1
+  StrCpy $RdpRemovalSafety "KEEP"
+  ${If} $0 == 0
+    ; Match the whole fixed result, allowing PowerShell's trailing CR/LF.
+    StrCpy $2 $1 4
+    ${If} $2 == "SAFE"
+      StrCpy $RdpRemovalSafety "SAFE"
+    ${EndIf}
+  ${EndIf}
+  ${If} $RdpRemovalSafety != "SAFE"
+  ${AndIf} ${isUpdated}
+    !insertmacro RdpInstallError "Обновление остановлено до удаления файлов: каталог данных может находиться внутри папки программы или путь невозможно безопасно проверить. Данные сохранены: $RdpDataDirectory. Создайте резервную копию и обратитесь к инструкции."
+    Abort
+  ${EndIf}
   ; При обновлении останавливаем службу, но не удаляем её регистрацию: открытая
   ; консоль служб иначе удерживает её в состоянии «помечена для удаления».
   ; Новая версия установщика при снятии серверного компонента удалит службу отдельно.
@@ -467,13 +617,21 @@ FunctionEnd
     Pop $0
     Pop $1
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "Не удалось остановить службу перед обновлением (код $0).$\r$\n$\r$\nПодробности: $1"
+      !insertmacro RdpInstallError "Не удалось остановить службу перед обновлением (код $0).$\r$\n$\r$\nПодробности: $1"
       Abort
     ${EndIf}
   ${ElseIfNot} ${isUpdated}
     ${If} ${FileExists} "$INSTDIR\server\RDPManagerServer.exe"
-      ExecWait '"$INSTDIR\server\RDPManagerServer.exe" stop' $0
-      ExecWait '"$INSTDIR\server\RDPManagerServer.exe" uninstall' $0
+      ; Verify the registered executable before stopping/removing the service.
+      File /oname=$PLUGINSDIR\remove-server-service.ps1 "${BUILD_RESOURCES_DIR}\..\installer\remove-server-service.ps1"
+      System::Call 'kernel32::SetEnvironmentVariableW(w "RDP_INSTALL_DIR", w "$INSTDIR") i .r0'
+      nsExec::ExecToStack /TIMEOUT=120000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\remove-server-service.ps1"'
+      Pop $0
+      Pop $1
+      ${If} $0 != 0
+        !insertmacro RdpInstallError "Не удалось безопасно удалить службу RDP Manager Server (код $0). Данные сохранены."
+        Abort
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   ExecWait 'netsh advfirewall firewall delete rule name="${RDP_FIREWALL_RULE}"' $0
@@ -492,18 +650,52 @@ FunctionEnd
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "RDPManagerServerManager"
 
   ${IfNot} ${Silent}
-    ${If} ${FileExists} "$RdpDataDirectory\rdp-manager.db"
-    ${OrIf} ${FileExists} "${RDP_SERVER_DATA}\logs\server.log"
-      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Удалить файлы базы из $RdpDataDirectory и журналы сервера?$\r$\n$\r$\nНет — сохранить (рекомендуется)." IDNO rdp_keep_server_data
-        ; Никогда не удаляем выбранный пользователем каталог целиком.
-        Delete "$RdpDataDirectory\rdp-manager.db"
-        Delete "$RdpDataDirectory\rdp-manager.db-wal"
-        Delete "$RdpDataDirectory\rdp-manager.db-shm"
-        Delete "$RdpDataDirectory\secret.key"
-        RMDir /r "${RDP_SERVER_DATA}\logs"
-        RMDir "$RdpDataDirectory"
-        DeleteRegValue HKLM "${RDP_COMPONENTS_KEY}" "ServerDataDir"
-      rdp_keep_server_data:
+  ${AndIfNot} ${isUpdated}
+    ${If} $RdpRemovalSafety == "SAFE"
+      MessageBox MB_OK|MB_ICONINFORMATION "База данных и ключи сохраняются: $RdpDataDirectory$\r$\nЖурналы сохраняются в ${RDP_SERVER_DATA}\logs."
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Для защиты базы и ключей папка программы также будет сохранена: $INSTDIR$\r$\nКаталог данных: $RdpDataDirectory$\r$\nПуть невозможно безопасно отделить от файлов программы."
     ${EndIf}
+  ${EndIf}
+!macroend
+
+; Override electron-builder's recursive deletion to protect an overlapping or
+; unverifiable data path. On upgrade retain its atomic rollback behaviour.
+!macro customRemoveFiles
+  ; The service is stopped now. Recheck immediately before recursive deletion;
+  ; if anything changed or verification fails, preserve the entire tree.
+  ${If} $RdpRemovalSafety == "SAFE"
+    nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-removal-safety.ps1"'
+    Pop $0
+    Pop $1
+    StrCpy $2 $1 4
+    ${If} $0 != 0
+    ${OrIf} $2 != "SAFE"
+      StrCpy $RdpRemovalSafety "KEEP"
+    ${EndIf}
+  ${EndIf}
+  ${If} $RdpRemovalSafety != "SAFE"
+  ${AndIf} ${isUpdated}
+    SetErrorLevel 1
+    Abort "Не удалось безопасно проверить каталог данных; обновление остановлено."
+  ${EndIf}
+  ${If} $RdpRemovalSafety == "SAFE"
+    ${If} ${isUpdated}
+      CreateDirectory "$PLUGINSDIR\old-install"
+      Push ""
+      Call un.atomicRMDir
+      Pop $R0
+      ${If} $R0 != 0
+        Push ""
+        Call un.restoreFiles
+        Pop $R0
+        Abort "Не удалось безопасно заменить файлы программы."
+      ${EndIf}
+    ${EndIf}
+    SetOutPath $TEMP
+    RMDir /r "$INSTDIR"
+  ${Else}
+    ; Leave the entire tree intact rather than guessing which files are data.
+    SetOutPath $TEMP
   ${EndIf}
 !macroend
