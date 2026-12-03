@@ -13,7 +13,7 @@ function quote(value) {
   if (typeof value !== 'string' || /["\r\n%]/.test(value)) throw new Error('Путь сборки содержит неподдерживаемые символы (кавычки, перевод строки или %).');
   return `"${value}"`;
 }
-function run(cmd, args, cwd = root) { execFileSync(cmd, args, { cwd, stdio: 'inherit', windowsHide: true }); }
+function run(cmd, args, cwd = root, options = {}) { execFileSync(cmd, args, { cwd, stdio: 'inherit', windowsHide: true, ...options }); }
 function prepare() {
   if (process.platform !== 'win32') return;
   const vswhere = path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
@@ -27,7 +27,7 @@ function prepare() {
   const out = name => quote(path.join(build, name));
   const cmd64 = `call ${quote(vc('64'))} && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE ${cpp('virtual-clipboard.cpp')} ${cpp('virtual-clipboard-host.cpp')} /Fe:${out('rdp-virtual-clipboard.exe')} /link ole32.lib shell32.lib user32.lib uuid.lib crypt32.lib && cl /nologo /EHsc /std:c++17 ${cpp('rdp-layout-hook.cpp')} /Fe:${out('rdp-layout-hook.exe')} /link user32.lib`;
   const cmd32 = `call ${quote(vc('32'))} && cl /nologo /EHsc /std:c++17 /LD ${quote(path.join(root, 'client', 'installer', 'native', 'setup-bridge.cpp'))} /Fe:${quote(path.join(plugin, 'rdpsetup.dll'))}`;
-  for (const command of [cmd64, cmd32]) run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], build);
+  for (const command of [cmd64, cmd32]) run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], build, {windowsVerbatimArguments:true});
   run(process.execPath, [path.join(root, 'server', 'scripts', 'build-sea.js')]);
   run(process.execPath, [path.join(root, 'client', 'scripts', 'stage-windows-server.js')]);
 }
