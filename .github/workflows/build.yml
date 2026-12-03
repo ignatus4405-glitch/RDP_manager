@@ -146,6 +146,8 @@ jobs:
             grep -i -B 12 -A 3 -E 'warning treated as error|NSIS Error|ERR!|⨯|fatal|not found|cannot|exception' dist.log | tail -n 8 | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g' | sed 's/^/::error::/' || true
             echo "----- конец полного вывода electron-builder -----"
             tail -n 60 dist.log
+            DETAILS=$(tail -n 30 dist.log | tr -d '\r' | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::error::$DETAILS"
             exit 1
           }
 
