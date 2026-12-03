@@ -22,5 +22,8 @@
   },
   "devDependencies": {
     "@cyclonedx/cyclonedx-npm": "7.0.1"
+  },
+  "overrides": {
+    "tar": "8.1.0"
   }
 }
