@@ -18,7 +18,7 @@ RDP Manager — система единого доступа к инфрастр
 | `npm run server-manager` | GUI Windows-службы (в dev-режиме; служебные кнопки активны в Windows) |
 | `npm run check` | `node --check` всех JS, включая менеджер и build-скрипт |
 | `npm test` | тесты сервера и client utilities: smoke, RDP gateway, файловый лог, Windows service status/log-tail |
-| `npm run dist` | единый Windows NSIS (клиент / Windows-служба / оба) или Linux AppImage |
+| `npm run dist` | единый Windows NSIS (предварительно автоматически собирает x86/x64 нативные компоненты и SEA; нужны Visual C++ Build Tools и доступ к WinSW) или Linux AppImage |
 | `npm run build:ironrdp --workspace client` | сборка `client/renderer/vendor/ironrdp/bundle.js` (esbuild) — обязательна перед запуском/сборкой клиента |
 | `npm run build:sea --workspace server` | сборка однофайлового сервера (esbuild → SEA) в `server/dist/rdp-manager-server[.exe]` |
 | `npm run stage:windows-server --workspace client` | скачивает/проверяет закреплённый WinSW и готовит `client/build/server-payload/` для общего Windows-установщика |

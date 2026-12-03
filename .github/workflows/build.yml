@@ -129,6 +129,13 @@ jobs:
           cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 /LD client\installer\native\setup-bridge.cpp /Fe:`"$dll`" && cl /nologo /EHsc /std:c++17 client\installer\native\setup-bridge-test.cpp /Fe:`"$test`" && `"$test`" `"$dll`" `"$exe`" `"$data`""
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Очистка промежуточных Windows-компонентов перед сборкой с нуля
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Remove-Item -Force client/build/rdp-virtual-clipboard.exe, client/build/rdp-layout-hook.exe, client/build/nsis-plugins/rdpsetup.dll
+          Remove-Item -Recurse -Force client/build/server-payload, server/dist
+
       - name: Сборка установщика (electron-builder, без публикации)
         shell: bash
         env:

@@ -143,7 +143,7 @@ npm run client       # dev-запуск Electron-окна
 npm run dist         # Windows: единый компонентный NSIS; Linux: AppImage
 ```
 
-Windows-сборка включает серверную службу: перед `npm run dist` на Windows выполните `npm run build:sea --workspace server` и `npm run stage:windows-server --workspace client`. Готовые файлы появятся в `client/dist/`.
+Windows-сборка автоматически компилирует нативные компоненты x64 и x86, собирает сервер SEA и подготавливает WinSW. Нужны Windows x64, Node.js 22.5+, Visual Studio Build Tools с компонентом «Desktop development with C++» (инструменты MSVC x86/x64) и доступ к GitHub Releases для загрузки WinSW с проверкой SHA-256. Пути сборки не должны содержать `%`. Готовые файлы появятся в `client/dist/`.
 > При `npm install` бинарник Electron скачивается с GitHub Releases — машине сборки нужен доступ к `github.com`. За прокси задайте `NODE_EXTRA_CA_CERTS=/path/to/ca.crt` или `ELECTRON_MIRROR`.
 
 ## Возможности

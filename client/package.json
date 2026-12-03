@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "server-manager": "electron . --server-manager",
-    "dist": "npm run build:ironrdp && npm run build:rustdesk && npm run build:ssh && electron-builder",
+    "dist": "node scripts/prepare-windows-dist.js && npm run build:ironrdp && npm run build:rustdesk && npm run build:ssh && electron-builder",
     "build:ironrdp": "node scripts/build-ironrdp.js",
     "stage:windows-server": "node scripts/stage-windows-server.js",
     "build:rustdesk": "node scripts/build-rustdesk.js",
