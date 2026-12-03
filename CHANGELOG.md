@@ -7,6 +7,8 @@ Conventional Commits используйте для ясной истории и�
 
 ## [Unreleased]
 
+## [1.4.42] - 2026-11-16
+
 ### Сборка
 - Windows `npm run dist` автоматически компилирует нативные x64-компоненты и x86-плагин NSIS, собирает SEA и готовит WinSW. Нужны Visual C++ Build Tools и сеть; чистая сборка проверена в Windows CI.
 
