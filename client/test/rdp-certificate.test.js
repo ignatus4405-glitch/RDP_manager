@@ -35,3 +35,10 @@ test('CA trust needs no prompt, and cancelled navigation after confirmation stop
   const pending=fixture();pending.args.request=async path=>{if(path.endsWith('/inspect'))return candidate;pending.leave();return {ok:true};};
   assert.equal(await verifyRdpCertificate(pending.args),false);
 });
+
+
+test('certificate rejection diagnostics distinguish known reasons without exposing arbitrary server input',async()=>{
+  const examples={probe_failed:/соединение.*сервер/i,untrusted_certificate:/доверия или имени/,certificate_expired_or_not_yet_valid:/истёк или ещё не действует/,target_unavailable:/карточку/,unauthorized:/Войдите заново/};
+  for(const [reason,expected] of Object.entries(examples)) {const f=fixture({decision:'reject',reason});await assert.rejects(verifyRdpCertificate(f.args),expected);assert.equal(f.calls.length,1);assert.equal(f.prompts.length,0);}
+  for(const reason of ['secret-from-server','toString',null]) {const f=fixture({decision:'reject',reason});await assert.rejects(verifyRdpCertificate(f.args),error=>!error.message.includes('secret-from-server') && /Не удалось проверить/.test(error.message));}
+});

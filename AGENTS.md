@@ -40,7 +40,8 @@ server/src/paths.js   — «домашний» каталог приложени
 server/scripts/build-sea.js — esbuild-бандл + инъекция в node-бинарник (SEA)
 server/installer/     — WinSW XML + license (Windows), install.sh/uninstall.sh + systemd-юнит (Linux), README
 client/main.js        — Electron-клиент + `--server-manager` GUI/tray, IPC управления WinSW, обновления, внешние подключения
-client/preload.js     — contextBridge: клиентский API + `rdpManager.server.*` для фиксированных команд/логов службы
+client/preload.js     — contextBridge для клиентского окна (без управления службой)
+client/preload-server-manager.js — отдельный contextBridge для управления службой, версии и обновлений; оба окна используют sandbox
 client/server-manager-utils.js — парсер состояния службы, ограниченный tail лог-файла, сравнение версий
 client/renderer/server-manager.* — окно состояния/управления/обновлений/логов службы
 client/installer/installer.nsh — NSIS-страница выбора client/server/both, WinSW install/uninstall, migration legacy server

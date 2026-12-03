@@ -31,3 +31,15 @@ test('SSH verifies the host key before sending a password and supports a shell',
     ssh.resize(id, 80, 24);
   } finally { ssh.close(); server.close(); }
 });
+
+
+test('SSH rejects invalid argument types before opening or replacing a session', () => {
+  let clients = 0;
+  const ssh = createSshSession({verifyHost: async () => false, emit: () => {}, makeClient: () => { clients++; throw new Error('unexpected client'); }});
+  const good = {host:'localhost',username:'user',password:'secret',mode:'ssh'};
+  for (const changes of [{host:{}},{username:123},{port:{}},{port:true},{port:0},{port:'22x'},{port:65536},{password:{}},{mode:'other'}]) {
+    assert.throws(() => ssh.open({...good,...changes}), /Некорректные параметры SSH/);
+  }
+  assert.throws(() => ssh.open([]), /Некорректные параметры SSH/);
+  assert.equal(clients,0);
+});

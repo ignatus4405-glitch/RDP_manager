@@ -31,8 +31,13 @@ function createSshSession({ verifyHost, emit, chooseUpload, chooseDownload, conf
     return value;
   }
   function open(options) {
-    const host = String(options?.host || '').trim(); const username = String(options?.username || '').trim();
-    const password = options?.password; const port = Number(options?.port || 22); const mode = options?.mode;
+    if (!options || typeof options !== 'object' || Array.isArray(options) ||
+        typeof options.host !== 'string' || typeof options.username !== 'string' ||
+        (options.port != null && !(typeof options.port === 'number' || (typeof options.port === 'string' && /^[0-9]{1,5}$/.test(options.port))))) {
+      throw new Error('Некорректные параметры SSH.');
+    }
+    const host = options.host.trim(); const username = options.username.trim();
+    const password = options.password; const port = options.port == null ? 22 : Number(options.port); const mode = options.mode;
     if (!host || host.length > 253 || /[\s/@?#\x00-\x1f]/.test(host) || !username || username.length > 256 || /[\x00-\x1f\x7f]/.test(username) || typeof password !== 'string' || Buffer.byteLength(password) > 8192 || !Number.isInteger(port) || port < 1 || port > 65535 || !['ssh', 'sftp'].includes(mode)) throw new Error('Некорректные параметры SSH.');
     close();
     const state = { id: crypto.randomUUID(), client: makeClient(), mode, ready: false, channel: null, sftp: null, busy: false };

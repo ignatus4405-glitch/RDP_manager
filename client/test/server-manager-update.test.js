@@ -37,7 +37,7 @@ test('server update UI uses dedicated channel, presents result and failure and p
 });
 
 test('server check is wired through restricted server-manager IPC and has its own controls', () => {
-  const preload = fs.readFileSync(path.join(__dirname, '../preload.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(__dirname, '../preload-server-manager.js'), 'utf8');
   const html = fs.readFileSync(path.join(__dirname, '../renderer/server-manager.html'), 'utf8');
   assert.match(preload, /checkUpdates: \(\) => ipcRenderer\.invoke\('server-manager-update-check'\)/);
   assert.match(main, /ipcMain\.handle\('server-manager-update-check', async \(event\) => \{\s*requireServerManager\(event\)/);

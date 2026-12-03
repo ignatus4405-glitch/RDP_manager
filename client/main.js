@@ -12,7 +12,7 @@ const { fileURLToPath, pathToFileURL } = require('node:url');
 const { Blob } = require('node:buffer');
 const { compareVersions, parseServiceStatus, readLogTail, serverPanelUrl } = require('./server-manager-utils');
 const { createUpdateController } = require('./update-controller');
-const { requireWindowFrame } = require('./ipc-access');
+const { requireWindowFrame, protectLocalWindow, validateLaunchConnection } = require('./ipc-access');
 const { createLocalCredentials } = require('./local-credentials');
 const { createRdpFileWriter } = require('./rdp-file-writer');
 const { createClipboardFileSource } = require('./clipboard-file-source');
@@ -111,9 +111,10 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
+  protectLocalWindow(mainWindow, path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.on('blur', () => { layoutFocusToken = null; layoutHook.stop(); });
   mainWindow.on('closed', () => { webAppView.close(); sshSession.close(); layoutHook.stop(); mainWindow = null; clipboardFileSource.reset(); fileWriter.cancelAll(); clipboardReceiver.cancelAll(); windowsVirtualClipboard.clear(); });
@@ -137,12 +138,13 @@ function createServerManagerWindow() {
     autoHideMenuBar: true,
     show: !serverManagerStartInTray,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload-server-manager.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
+  protectLocalWindow(serverManagerWindow, path.join(__dirname, 'renderer', 'server-manager.html'));
   serverManagerWindow.loadFile(path.join(__dirname, 'renderer', 'server-manager.html'));
   serverManagerWindow.on('close', (event) => {
     if (process.platform === 'win32' && !allowServerManagerQuit) {
@@ -410,16 +412,20 @@ function initAutoUpdates() {
 }
 
 /* ---------- IPC ---------- */
-ipcMain.handle('launch-connection', (event, conn) => launchConnection(conn));
-ipcMain.handle('app-version', () => app.getVersion());
+ipcMain.handle('launch-connection', (event, conn) => { requireClientWindow(event); return launchConnection(validateLaunchConnection(conn)); });
+ipcMain.handle('app-version', (event) => { requireTrustedWindow(event); return app.getVersion(); });
 /* Клипборд главного процесса: надёжно работает без разрешений renderer'а */
-ipcMain.handle('clipboard-read', () => clipboard.readText());
-ipcMain.handle('clipboard-write', async (_event, text) => { await clipboard.writeText(String(text ?? '')); return true; });
+ipcMain.handle('clipboard-read', (event) => { requireClientWindow(event); return clipboard.readText(); });
+ipcMain.handle('clipboard-write', async (event, text) => { requireClientWindow(event); if (typeof text !== 'string') throw new TypeError('Недопустимый текст буфера.'); await clipboard.writeText(text); return true; });
 function requireClientWindow(event) {
-  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Операция доступна только окну клиента.');
+  requireWindowFrame(event, mainWindow, path.join(__dirname, 'renderer', 'index.html'));
+}
+function requireTrustedWindow(event) {
+  if (serverManagerWindow && event.sender === serverManagerWindow.webContents) return requireServerManager(event);
+  return requireClientWindow(event);
 }
 ipcMain.on('rdp-layout-focus', (event, focused, token) => {
-  requireClientWindow(event);
+  try { requireClientWindow(event); } catch { return; }
   if (!focused || !Number.isSafeInteger(token) || process.platform !== 'win32' || !mainWindow.isFocused() || !fs.existsSync(layoutHookExecutable)) { layoutFocusToken = null; layoutHook.stop(); return; }
   layoutFocusToken = token;
   const handle = mainWindow.getNativeWindowHandle();
@@ -490,9 +496,10 @@ ipcMain.handle('rdp-file-cancel', (event, id) => { requireClientWindow(event); r
 ipcMain.handle('local-credentials-get', (event, scope) => { requireClientWindow(event); return localCredentials.get(scope); });
 ipcMain.handle('local-credentials-put', (event, scope, value) => { requireClientWindow(event); return localCredentials.put(scope, value); });
 ipcMain.handle('local-credentials-remove', (event, scope) => { requireClientWindow(event); return localCredentials.remove(scope); });
-ipcMain.handle('update-state', () => updateController.getState());
-ipcMain.handle('update-check', () => updateController.check());
-ipcMain.handle('update-install', async () => {
+ipcMain.handle('update-state', (event) => { requireTrustedWindow(event); return updateController.getState(); });
+ipcMain.handle('update-check', (event) => { requireTrustedWindow(event); return updateController.check(); });
+ipcMain.handle('update-install', async (event) => {
+  requireTrustedWindow(event);
   if (updateController.getState().phase !== 'ready') return { ok: false, message: 'Обновление ещё не загружено.' };
   const { response } = await dialog.showMessageBox(serverManagerWindow || mainWindow, {
     type: 'question', title: 'Установка обновления',
@@ -506,12 +513,9 @@ ipcMain.handle('update-install', async () => {
   return { ok: started, message: started ? undefined : 'Установка уже запускается или обновление недоступно.' };
 });
 ipcMain.handle('open-external', (event, url) => {
-  if (/^https?:\/\//i.test(String(url || ''))) return shell.openExternal(url);
+  requireClientWindow(event);
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
   return Promise.resolve();
-});
-ipcMain.handle('show-error', (_event, message) => {
-  const parent = serverManagerWindow || mainWindow;
-  return dialog.showMessageBox(parent, { type: 'error', title: 'RDP Manager', message: String(message || 'Ошибка') });
 });
 function requireServerManager(event) {
   requireWindowFrame(event, serverManagerWindow, path.join(__dirname, 'renderer', 'server-manager.html'));
