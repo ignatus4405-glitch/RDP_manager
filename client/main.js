@@ -12,6 +12,7 @@ const { fileURLToPath, pathToFileURL } = require('node:url');
 const { Blob } = require('node:buffer');
 const { compareVersions, parseServiceStatus, readLogTail, serverPanelUrl } = require('./server-manager-utils');
 const { createUpdateController } = require('./update-controller');
+const { createWindowsUpdateLauncher } = require('./windows-update-launcher');
 const { requireWindowFrame, protectLocalWindow, validateLaunchConnection } = require('./ipc-access');
 const { createLocalCredentials } = require('./local-credentials');
 const { createRdpFileWriter } = require('./rdp-file-writer');
@@ -398,7 +399,7 @@ function initAutoUpdates() {
     updater: autoUpdater,
     supported: app.isPackaged && (process.platform === 'win32' || (process.platform === 'linux' && Boolean(process.env.APPIMAGE))),
     currentVersion: app.getVersion(),
-    openInstaller: process.platform === 'win32' ? (file) => shell.openPath(file) : null,
+    openInstaller: process.platform === 'win32' ? createWindowsUpdateLauncher() : null,
     quit: () => { allowServerManagerQuit = true; setImmediate(() => app.quit()); },
     onChange: (state) => {
       for (const window of [mainWindow, serverManagerWindow]) {

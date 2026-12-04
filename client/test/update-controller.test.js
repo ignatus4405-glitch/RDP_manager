@@ -63,3 +63,11 @@ test('Windows refuses to launch when updater did not supply a file', async () =>
   updater.emit('update-downloaded', { version: '2' });
   await assert.rejects(controller.install(), /Не найден/); assert.equal(quits, 0);
 });
+
+test('missing installer clears ready state so an explicit check can download again', async () => {
+  const updater=new FakeUpdater();let quits=0;
+  const controller=createUpdateController({updater,supported:true,currentVersion:'1',quit:()=>quits++,openInstaller:async()=>{throw Object.assign(new Error('Файл отсутствует'),{code:'ERR_UPDATE_FILE_MISSING'});}});
+  updater.emit('update-downloaded',{version:'2',downloadedFile:'C:\\missing.exe'});
+  await assert.rejects(controller.install(),/отсутствует/);assert.equal(quits,0);assert.equal(controller.getState().phase,'error');
+  await controller.check();assert.equal(updater.checks,1);assert.equal(controller.getState().phase,'downloading');
+});

@@ -181,6 +181,20 @@ jobs:
             }
           }
 
+      - name: Проверка запуска обновления с повышением прав
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual C++ build tools not found' }
+          $vc = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $exe = Join-Path $env:RUNNER_TEMP 'rdp-update-launch-target.exe'
+          cmd /c "`"$vc`" && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE client\test\integration\windows-update-launch-target.cpp /Fe:`"$exe`" /link user32.lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:RDP_UPDATE_TEST_EXE = $exe
+          node --test client/test/integration/windows-update-launch.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Проверка NSIS-плагина с настоящим SEA
         if: runner.os == 'Windows'
         shell: pwsh
