@@ -11,7 +11,7 @@ function requestOrigin(req) {
   if (count > 1) return {valid:false};
   const origin = req.headers?.origin;
   if (origin === undefined) return {valid:true, origin:null};
-  if (origin === 'null') return {valid:true, origin:'null'};
+  if (origin === 'null' || origin === 'file://') return {valid:true, origin};
   if (typeof origin !== 'string' || origin.length > 2048) return {valid:false};
   try {
     const parsed = new URL(origin);
@@ -35,7 +35,11 @@ function createTicketStore({ now = Date.now, ttl = 30000, capacity = 4096 } = {}
     const value = tickets.get(ticket);
     if (!value) return null;
     tickets.delete(ticket); // Consume even if the address or expiry is wrong.
-    return value.expires > now() && value.ip === ip && (value.origin ?? null) === origin ? value : null;
+    // Electron file documents omit Origin on fetch but send file:// on WS.
+    // Only a ticket issued without Origin can use that compatibility case.
+    const expected = value.origin ?? null;
+    const matches = expected === origin || (expected === null && origin === 'file://');
+    return value.expires > now() && value.ip === ip && matches ? value : null;
   }
   return { issue, consume };
 }

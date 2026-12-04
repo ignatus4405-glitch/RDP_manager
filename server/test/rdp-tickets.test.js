@@ -31,8 +31,14 @@ test('ticket binds exact origin including opaque and absent origins, consuming f
 test('origin parser rejects duplicates and non-serialized origins', () => {
   const {requestOrigin}=require('../src/rdp-tickets');
   const request=(value, raw=value===undefined?[]:['Origin',value])=>({headers:value===undefined?{}:{origin:value},rawHeaders:raw});
-  for(const value of ['null','http://localhost:1234','https://example.com']) assert.deepEqual(requestOrigin(request(value)),{valid:true,origin:value});
+  for(const value of ['null','file://','http://localhost:1234','https://example.com']) assert.deepEqual(requestOrigin(request(value)),{valid:true,origin:value});
   assert.deepEqual(requestOrigin(request()),{valid:true,origin:null});
-  for(const value of ['https://example.com/','https://user@example.com','file://','https://example.com, https://evil.test','']) assert.equal(requestOrigin(request(value)).valid,false);
+  for(const value of ['https://example.com/','https://user@example.com','file://host', 'https://example.com, https://evil.test','']) assert.equal(requestOrigin(request(value)).valid,false);
   assert.equal(requestOrigin(request('null',['Origin','null','oRigin','null'])).valid,false);
+});
+
+test('Electron may redeem an originless ticket with file origin, not a web origin', () => {
+  const store=createTicketStore();
+  const ticket=store.issue({ip:'peer',origin:null});assert.ok(store.consume(ticket,'peer','file://'));
+  const web=store.issue({ip:'peer',origin:'https://example.com'});assert.equal(store.consume(web,'peer','file://'),null);
 });

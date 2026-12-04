@@ -41,7 +41,7 @@ app.once('browser-window-created',(_event,window)=>{
         try {
           const port=originServer.address().port;
           await window.webContents.executeJavaScript(`(async()=>{await fetch('http://127.0.0.1:${port}/',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await new Promise((resolve,reject)=>{const ws=new WebSocket('ws://127.0.0.1:${port}/');ws.onopen=resolve;ws.onerror=reject;});})()`);
-          assert.equal(wsOrigin,postOrigin,`Chromium origins: POST=${JSON.stringify(postOrigin)} WebSocket=${JSON.stringify(wsOrigin)}`);
+          assert.equal(postOrigin,undefined);assert.equal(wsOrigin,'file://');
         } finally {for(const ws of originWss.clients)ws.terminate();await new Promise(resolve=>originWss.close(resolve));await new Promise(resolve=>originServer.close(resolve));}
         const {generateKeyPairSync}=require('node:crypto');const {Server}=require('ssh2');
         const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
