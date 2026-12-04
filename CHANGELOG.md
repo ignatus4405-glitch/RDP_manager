@@ -5,6 +5,14 @@
 Заметные изменения записываются в секцию `Unreleased`; при выпуске отдельный release PR синхронизирует версии и историю изменений.
 Conventional Commits используйте для ясной истории изменений (см. CONTRIBUTING.md).
 
+## [1.4.44](https://github.com/ignatus4405-glitch/RDP_manager/compare/v1.4.43...v1.4.44) (2026-12-04)
+
+
+### Bug Fixes
+
+* explicitly elevate Windows update installer ([5f03ef8](https://github.com/ignatus4405-glitch/RDP_manager/commit/5f03ef84fcc8a39cc7aa8ebe292253289661dfc9))
+* explicitly elevate Windows update installer ([609376e](https://github.com/ignatus4405-glitch/RDP_manager/commit/609376e21c70906a07cc245d78c14ef27b519c25))
+
 ## [Unreleased]
 
 ### Обновление Windows
