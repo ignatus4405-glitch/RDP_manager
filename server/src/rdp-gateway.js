@@ -400,9 +400,16 @@ function parseRdpSessionLimit(value = process.env.RDP_MANAGER_MAX_RDP_SESSIONS) 
   return Number(text);
 }
 
-function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser = parseRdpSessionLimit(), sessionCheckIntervalMs = 5000 } = {}) {
+function parseRdpMessageLimit(value = process.env.RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB) {
+  if (value === undefined) return 100 * 1024 * 1024;
+  const text = String(value);
+  if (!/^[0-9]+$/.test(text) || Number(text) < 1 || Number(text) > 100) throw new Error('RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB должен быть целым числом от 1 до 100.');
+  return Number(text) * 1024 * 1024;
+}
+function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser = parseRdpSessionLimit(), sessionCheckIntervalMs = 5000, maxMessageBytes = parseRdpMessageLimit() } = {}) {
   maxSessionsPerUser = parseRdpSessionLimit(maxSessionsPerUser);
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 100 * 1024 * 1024, perMessageDeflate: false });
+  if (!Number.isSafeInteger(maxMessageBytes) || maxMessageBytes < 1024 * 1024 || maxMessageBytes > 100 * 1024 * 1024) throw new Error('Некорректный лимит сообщения RDP.');
+  const wss = new WebSocketServer({ noServer: true, maxPayload: maxMessageBytes, perMessageDeflate: false });
   const sessionsByUser = new Map();
   function revokeSessions(userId) {
     for (const ws of wss.clients) if (ws.user?.id === userId) ws.terminate();
@@ -460,6 +467,7 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser
 module.exports = {
   attachRdpGateway,
   parseRdpSessionLimit,
+  parseRdpMessageLimit,
   // Экспорт для unit-тестов
   parseDestination,
   normalizeHost,
