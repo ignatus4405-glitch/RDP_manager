@@ -39,6 +39,12 @@ function createUpdateController({ updater, supported, currentVersion, onChange =
           quit();
         } else updater.quitAndInstall(false, false);
         return true;
+      } catch (error) {
+        if (error?.code === 'ERR_UPDATE_FILE_MISSING') {
+          downloadedFile = null;
+          publish({ phase: 'error', error: error.message, progress: null });
+        }
+        throw error;
       } finally { installing = false; }
     },
   };
