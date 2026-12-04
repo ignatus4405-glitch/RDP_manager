@@ -31,6 +31,18 @@ app.once('browser-window-created',(_event,window)=>{
         // The runner is disposable; restore its clipboard after exercising both IPC calls.
         const clipboardRoundtrip=await window.webContents.executeJavaScript(`(async()=>{const old=await window.rdpManager.readClipboard(); try {await window.rdpManager.writeClipboard('s09-clipboard-marker'); return await window.rdpManager.readClipboard();} finally {await window.rdpManager.writeClipboard(old);}})()`);
         assert.equal(clipboardRoundtrip,'s09-clipboard-marker');
+        // Verify actual Chromium's HTTP POST and WebSocket Origin agree for
+        // the file-backed sandboxed application; the server is local and uses no secrets.
+        const http=require('node:http'), {WebSocketServer}=require('ws');let postOrigin,wsOrigin;
+        const originServer=http.createServer((req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','content-type');
+          if(req.method==='POST')postOrigin=req.headers.origin;res.writeHead(200);res.end('{}');});
+        const originWss=new WebSocketServer({server:originServer});originWss.on('connection',(ws,req)=>{wsOrigin=req.headers.origin;ws.close();});
+        await new Promise(resolve=>originServer.listen(0,'127.0.0.1',resolve));
+        try {
+          const port=originServer.address().port;
+          await window.webContents.executeJavaScript(`(async()=>{await fetch('http://127.0.0.1:${port}/',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await new Promise((resolve,reject)=>{const ws=new WebSocket('ws://127.0.0.1:${port}/');ws.onopen=resolve;ws.onerror=reject;});})()`);
+          assert.equal(postOrigin, 'null');assert.equal(wsOrigin,postOrigin);
+        } finally {for(const ws of originWss.clients)ws.terminate();await new Promise(resolve=>originWss.close(resolve));await new Promise(resolve=>originServer.close(resolve));}
         const {generateKeyPairSync}=require('node:crypto');const {Server}=require('ssh2');
         const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
         const remoteFiles=new Map([['/marker.txt',Buffer.from('remote marker')]]);

@@ -16,3 +16,23 @@ test('tickets expire, are single-use, bind to a peer and have bounded capacity',
   assert.equal(store.consume(three, 'ip3'), null);
   assert.ok(store.issue({ ip: 'ip4' }));
 });
+
+
+test('ticket binds exact origin including opaque and absent origins, consuming failures', () => {
+  const store = createTicketStore();
+  for (const origin of ['https://example.com', 'http://localhost:8080', 'null', null]) {
+    const ticket=store.issue({ip:'peer',origin});
+    assert.ok(store.consume(ticket,'peer',origin));
+    const other=store.issue({ip:'peer',origin});
+    assert.equal(store.consume(other,'peer',origin===null?'null':null),null);
+    assert.equal(store.consume(other,'peer',origin),null);
+  }
+});
+test('origin parser rejects duplicates and non-serialized origins', () => {
+  const {requestOrigin}=require('../src/rdp-tickets');
+  const request=(value, raw=value===undefined?[]:['Origin',value])=>({headers:value===undefined?{}:{origin:value},rawHeaders:raw});
+  for(const value of ['null','http://localhost:1234','https://example.com']) assert.deepEqual(requestOrigin(request(value)),{valid:true,origin:value});
+  assert.deepEqual(requestOrigin(request()),{valid:true,origin:null});
+  for(const value of ['https://example.com/','https://user@example.com','file://','https://example.com, https://evil.test','']) assert.equal(requestOrigin(request(value)).valid,false);
+  assert.equal(requestOrigin(request('null',['Origin','null','oRigin','null'])).valid,false);
+});

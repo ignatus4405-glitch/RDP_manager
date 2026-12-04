@@ -296,7 +296,9 @@ router.post('/rdp/ticket', requireAuth, (req, res) => {
   if (!Number.isSafeInteger(connectionId) || connectionId < 1) return res.status(400).json({ error: 'Некорректное подключение.' });
   const connection = db.prepare("SELECT id FROM connections WHERE id = ? AND type = 'rdp'").get(connectionId);
   if (!connection) return res.status(404).json({ error: 'RDP-подключение не найдено.' });
-  const ticket = rdpTickets.issue({ userId: req.user.id, tokenVersion: req.user.tokenVersion, connectionId, ip: req.socket.remoteAddress || '' });
+  const origin = require('./rdp-tickets').requestOrigin(req);
+  if (!origin.valid) return res.status(400).json({error:'Некорректный источник запроса.'});
+  const ticket = rdpTickets.issue({ userId: req.user.id, tokenVersion: req.user.tokenVersion, connectionId, ip: req.socket.remoteAddress || '', origin:origin.origin });
   if (!ticket) return res.status(503).json({ error: 'Слишком много ожидающих RDP-подключений.' });
   res.json({ ticket, expires_in: 30 });
 });
