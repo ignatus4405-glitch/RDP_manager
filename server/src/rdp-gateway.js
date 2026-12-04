@@ -23,7 +23,7 @@ const tls = require('tls');
 const net = require('net');
 const { WebSocketServer } = require('ws');
 const { db } = require('./db');
-const { rdpTickets } = require('./rdp-tickets');
+const { rdpTickets, requestOrigin } = require('./rdp-tickets');
 const authEvents = require('./auth-events');
 
 // ── RDCleanPath ASN.1 DER Constants ──
@@ -425,7 +425,9 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser
     try { url = new URL(req.url, 'http://localhost'); } catch { socket.destroy(); return; }
     if (url.pathname !== wsPath) return; // не наш эндпоинт — отдаём другим обработчикам
 
-    const ticket = rdpTickets.consume(url.searchParams.get('ticket'), req.socket.remoteAddress || '');
+    const origin = requestOrigin(req);
+    // Consume even a malformed or mismatched origin to prevent retries.
+    const ticket = rdpTickets.consume(url.searchParams.get('ticket'), req.socket.remoteAddress || '', origin.valid ? origin.origin : Symbol('invalid origin'));
     const user = ticket && db.prepare('SELECT id, username, role, disabled, must_change_password, token_version FROM users WHERE id = ?').get(ticket.userId);
     if (!user || user.disabled || user.must_change_password || user.token_version !== ticket.tokenVersion) {
       console.warn('[rdp] отказ в upgrade: невалидный или отсутствующий токен');

@@ -208,6 +208,25 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.equal(connectionJournalResponse.status, 200); assert.equal(connectionJournalResponse.headers.get('cache-control'), 'no-store');
   const connectionJournalEvents = (await connectionJournalResponse.json()).events;
   assert.ok(connectionJournalEvents.some(event => event.id === connectionJournalId && event.connection_id === connection.id && event.remote_username === 'DOMAIN\\remote-user' && event.ended_at !== null));
+  // Bind the authenticated HTTP request origin to the actual WebSocket upgrade.
+  const issueFromOrigin = async origin => {
+    const res = await fetch(base + '/api/rdp/ticket', { method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`, Origin:origin}, body:JSON.stringify({connection_id:connection.id}) });
+    assert.equal(res.status,200);return (await res.json()).ticket;
+  };
+  const tryOrigin = (ticket, origin) => new Promise((resolve,reject)=>{
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/rdp?ticket=${ticket}`, {origin});
+    ws.once('open',()=>{ws.terminate();resolve(101);});
+    ws.once('unexpected-response',(_request,response)=>{response.resume();resolve(response.statusCode);});
+    ws.once('error',reject);
+  });
+  for (const origin of ['null',base]) {
+    const good=await issueFromOrigin(origin);assert.equal(await tryOrigin(good,origin),101);
+    const bad=await issueFromOrigin(origin);assert.equal(await tryOrigin(bad,'https://other.example'),401);assert.equal(await tryOrigin(bad,origin),401);
+  }
+  const electronTicket=(await (await post('/api/rdp/ticket',{connection_id:connection.id},token)).json()).ticket;
+  assert.equal(await tryOrigin(electronTicket,'file://'),101);
+  const deniedOrigin=await fetch(base+'/api/rdp/ticket',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`,Origin:'https://other.example'},body:JSON.stringify({connection_id:connection.id})});
+  assert.equal(deniedOrigin.status,403);
   const ticketResponse = await post('/api/rdp/ticket', { connection_id: connection.id }, token);
   assert.equal(ticketResponse.status, 200);
   assert.equal(ticketResponse.headers.get('cache-control'), 'no-store');
