@@ -7,11 +7,11 @@ const manager=process.env.RDP_S09_MANAGER==='1';
 if(manager) process.argv.push('--server-manager');
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rdp-main-ipc-'));
 const foreignFile=path.join(directory,'foreign.html');fs.writeFileSync(foreignFile,'<!doctype html><title>Foreign</title>');
-let main, foreign, sshServer;
+let main, foreign, sshServer, originChild;
 // This dedicated loopback test automatically accepts its ephemeral SSH key.
 if (!manager) dialog.showMessageBox = async () => ({response:1});
 const timeout=setTimeout(()=>{console.error('Main Electron IPC smoke timed out');app.exit(1);},45000);
-function cleanup(code){clearTimeout(timeout);sshServer?.close();foreign?.destroy();main?.destroy();try{fs.rmSync(directory,{recursive:true,force:true});}catch{}app.exit(code);}
+function cleanup(code){clearTimeout(timeout);originChild?.kill();sshServer?.close();foreign?.destroy();main?.destroy();try{fs.rmSync(directory,{recursive:true,force:true});}catch{}app.exit(code);}
 app.once('browser-window-created',(_event,window)=>{
   main=window;
   window.webContents.once('did-finish-load',async()=>{
@@ -43,6 +43,21 @@ app.once('browser-window-created',(_event,window)=>{
           await window.webContents.executeJavaScript(`(async()=>{await fetch('http://127.0.0.1:${port}/',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await new Promise((resolve,reject)=>{const ws=new WebSocket('ws://127.0.0.1:${port}/');ws.onopen=resolve;ws.onerror=reject;});})()`);
           assert.equal(postOrigin,undefined);assert.equal(wsOrigin,'file://');
         } finally {for(const ws of originWss.clients)ws.terminate();await new Promise(resolve=>originWss.close(resolve));await new Promise(resolve=>originServer.close(resolve));}
+        // Exercise actual authenticated API and gateway from a file-backed
+        // Electron renderer. No remote RDP connection or real credentials used.
+        const {fork}=require('node:child_process');
+        originChild=fork(path.join(__dirname,'rdp-origin-server.js'),[],{execPath:'node',stdio:['ignore','pipe','pipe','ipc']});
+        let childError='';originChild.stderr.on('data',chunk=>{childError=(childError+chunk).slice(-4000);});
+        const originConfig=await new Promise((resolve,reject)=>{originChild.once('message',resolve);originChild.once('exit',code=>reject(new Error(`Origin test server exited ${code}: ${childError}`)));originChild.once('error',reject);});
+        const originResult=await window.webContents.executeJavaScript(`(async()=>{
+          const config=${JSON.stringify(originConfig)};
+          const response=await fetch('http://127.0.0.1:'+config.port+'/api/rdp/ticket',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+config.token},body:JSON.stringify({connection_id:config.id})});
+          if(!response.ok)throw new Error('Ticket HTTP '+response.status);
+          const {ticket}=await response.json();
+          return await new Promise((resolve,reject)=>{const ws=new WebSocket('ws://127.0.0.1:'+config.port+'/ws/rdp?ticket='+ticket);ws.onopen=()=>{ws.close();resolve(true);};ws.onerror=()=>reject(new Error('Origin gateway WebSocket failed'));});
+        })()`);
+        assert.equal(originResult,true);
+        await new Promise((resolve,reject)=>{originChild.once('exit',code=>code===0?resolve():reject(new Error(`Origin server stop ${code}: ${childError}`)));originChild.send('stop');});originChild=null;
         const {generateKeyPairSync}=require('node:crypto');const {Server}=require('ssh2');
         const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
         const remoteFiles=new Map([['/marker.txt',Buffer.from('remote marker')]]);
