@@ -25,17 +25,21 @@ try {
   $env:RDP_S06_USERNAME = $name
   $env:RDP_S06_PASSWORD = $password
   $env:RDP_S06_WINDOWS_TEST = '1'
-  $output = node --test server/test/integration/windows-rdp-certificate.test.js 2>&1
-  $code = $LASTEXITCODE
-  $output | ForEach-Object { Write-Host $_ }
-  if ($code -ne 0) {
-    $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n")
-    $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-    Write-Host "::error::$details"
-    throw 'Windows RDP integration failed'
+  foreach ($limit in @('100', '1')) {
+    $env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB = $limit
+    Write-Host "Testing actual RDP session with WebSocket message limit $limit MiB"
+    $output = node --test server/test/integration/windows-rdp-certificate.test.js 2>&1
+    $code = $LASTEXITCODE
+    $output | ForEach-Object { Write-Host $_ }
+    if ($code -ne 0) {
+      $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n")
+      $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Host "::error::$details"
+      throw "Windows RDP integration failed at $limit MiB"
+    }
   }
 } finally {
-  Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST -ErrorAction SilentlyContinue
+  Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST,Env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB -ErrorAction SilentlyContinue
   Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
   Set-ItemProperty -Path $path -Name fDenyTSConnections -Value $prior
   if (-not $wasRunning) { Stop-Service TermService -Force -ErrorAction SilentlyContinue }

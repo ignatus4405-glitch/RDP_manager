@@ -332,3 +332,14 @@ test('RDP message limit is bounded and rejects oversized fragmented WebSocket me
   ws.send(Buffer.alloc(600*1024),{fin:false});ws.send(Buffer.alloc(600*1024),{fin:true});
   assert.equal(await closed,1009);
 });
+
+test('authenticated idle RDP WebSocket closes after first-message deadline', {timeout:16000}, async (t) => {
+  const server=http.createServer();const wss=attachRdpGateway(server);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{for(const socket of wss.clients)socket.terminate();await new Promise(resolve=>wss.close(resolve));await new Promise(resolve=>server.close(resolve));});
+  const ticket=rdpTickets.issue({userId:1,tokenVersion:0,connectionId:1,ip:'127.0.0.1'});
+  const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
+  await new Promise((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});
+  const start=Date.now();const code=await new Promise(resolve=>ws.once('close',resolve));
+  const elapsed=Date.now()-start;assert.equal(code,1006);assert.ok(elapsed>=8500 && elapsed<14500,`closed after ${elapsed} ms`);
+});
