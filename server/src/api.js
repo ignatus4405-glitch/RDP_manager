@@ -26,7 +26,7 @@ const connectionJournal = createConnectionJournal(db);
 try { connectionJournal.cleanup(); } catch { console.error('[audit] Не удалось очистить журнал подключений.'); }
 const connectionJournalTimer = setInterval(() => { try { connectionJournal.cleanup(); } catch { console.error('[audit] Не удалось очистить журнал подключений.'); } }, 60 * 60 * 1000);
 connectionJournalTimer.unref();
-const { rdpTickets } = require('./rdp-tickets');
+const { rdpTickets, requestOrigin, allowedRequestOrigin, allowedOrigins } = require('./rdp-tickets');
 const { createLoginLimiter } = require('./login-limiter');
 const loginLimiter = createLoginLimiter();
 const { createConnectionSecrets, secureSecretTransport } = require('./connection-secrets');
@@ -296,8 +296,9 @@ router.post('/rdp/ticket', requireAuth, (req, res) => {
   if (!Number.isSafeInteger(connectionId) || connectionId < 1) return res.status(400).json({ error: 'Некорректное подключение.' });
   const connection = db.prepare("SELECT id FROM connections WHERE id = ? AND type = 'rdp'").get(connectionId);
   if (!connection) return res.status(404).json({ error: 'RDP-подключение не найдено.' });
-  const origin = require('./rdp-tickets').requestOrigin(req);
+  const origin = requestOrigin(req);
   if (!origin.valid) return res.status(400).json({error:'Некорректный источник запроса.'});
+  if (!allowedRequestOrigin(req, origin.origin, allowedOrigins)) return res.status(403).json({error:'Источник RDP-подключения не разрешён.'});
   const ticket = rdpTickets.issue({ userId: req.user.id, tokenVersion: req.user.tokenVersion, connectionId, ip: req.socket.remoteAddress || '', origin:origin.origin });
   if (!ticket) return res.status(503).json({ error: 'Слишком много ожидающих RDP-подключений.' });
   res.json({ ticket, expires_in: 30 });

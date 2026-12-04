@@ -42,3 +42,14 @@ test('Electron may redeem an originless ticket with file origin, not a web origi
   const ticket=store.issue({ip:'peer',origin:null});assert.ok(store.consume(ticket,'peer','file://'));
   const web=store.issue({ip:'peer',origin:'https://example.com'});assert.equal(store.consume(web,'peer','file://'),null);
 });
+
+
+test('browser origins require same host or an explicit allowlist entry', () => {
+  const {parseAllowedOrigins,allowedRequestOrigin}=require('../src/rdp-tickets');
+  const allowlist=parseAllowedOrigins('https://client.example, http://127.0.0.1:3000');
+  const req={headers:{host:'manager.example:8720'}};
+  for(const origin of [null,'null','file://','https://manager.example:8720','http://manager.example:8720','https://client.example']) assert.equal(allowedRequestOrigin(req,origin,allowlist),true);
+  for(const origin of ['https://evil.example','https://manager.example:444','http://client.example']) assert.equal(allowedRequestOrigin(req,origin,allowlist),false);
+  assert.equal(allowedRequestOrigin({headers:{host:'evil.example@manager.example:8720'}},'https://manager.example:8720',allowlist),false);
+  for(const invalid of ['*','null','file://','https://client.example/path','https://client.example,']) assert.throws(()=>parseAllowedOrigins(invalid));
+});
