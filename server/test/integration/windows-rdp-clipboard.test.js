@@ -171,10 +171,8 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       const clipboardToken=await bridge.publish(offer.files);
       bridge.activate(clipboardToken);
       const output=path.join(work,'native-local.bin');
-      const consumer=require('node:child_process').spawn('powershell.exe',[
-        '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
-        path.join(__dirname,'windows-rdp-clipboard-consumer.ps1'),'-Reader',path.join(work,'reader.cs'),'-OutputPath',output
-      ],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+      assert.ok(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,'native clipboard consumer is required');
+      const consumer=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,[output],{windowsHide:true,stdio:['ignore','pipe','pipe']});
       t.after(()=>consumer.kill());
       let stderr='';consumer.stderr.on('data',data=>{stderr=(stderr+data.toString()).slice(-4096);});
       const exit=await new Promise((resolve,reject)=>{

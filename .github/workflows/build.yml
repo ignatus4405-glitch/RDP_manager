@@ -79,7 +79,7 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw 'Visual C++ build tools not found' }
           $envscript = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-          $output = cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE client\windows\virtual-clipboard.cpp client\windows\virtual-clipboard-test.cpp /Fe:virtual-clipboard-test.exe /link ole32.lib shell32.lib user32.lib uuid.lib && virtual-clipboard-test.exe && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE client\windows\virtual-clipboard.cpp client\windows\virtual-clipboard-host.cpp /Fe:client\build\rdp-virtual-clipboard.exe /link ole32.lib shell32.lib user32.lib uuid.lib crypt32.lib && node client\windows\virtual-clipboard-host-test.js && cl /nologo /EHsc /std:c++17 client\windows\rdp-layout-hook.cpp /Fe:client\build\rdp-layout-hook.exe /link user32.lib" 2>&1
+          $output = cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE client\windows\virtual-clipboard.cpp client\windows\virtual-clipboard-test.cpp /Fe:virtual-clipboard-test.exe /link ole32.lib shell32.lib user32.lib uuid.lib && virtual-clipboard-test.exe && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE client\windows\virtual-clipboard.cpp client\windows\virtual-clipboard-host.cpp /Fe:client\build\rdp-virtual-clipboard.exe /link ole32.lib shell32.lib user32.lib uuid.lib crypt32.lib && node client\windows\virtual-clipboard-host-test.js && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE server\test\integration\windows-rdp-clipboard-native-consumer.cpp /Fe:rdp-clipboard-native-consumer.exe /link ole32.lib shell32.lib user32.lib uuid.lib && cl /nologo /EHsc /std:c++17 client\windows\rdp-layout-hook.cpp /Fe:client\build\rdp-layout-hook.exe /link user32.lib" 2>&1
           $code = $LASTEXITCODE
           $output | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) {
@@ -94,6 +94,7 @@ jobs:
           $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
           $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
           $env:RDP_CLIPBOARD_NATIVE_HOST = (Resolve-Path 'client/build/rdp-virtual-clipboard.exe').Path
+          $env:RDP_CLIPBOARD_NATIVE_CONSUMER = (Resolve-Path 'rdp-clipboard-native-consumer.exe').Path
           try { ./server/test/integration/windows-rdp-certificate.ps1 }
           catch {
             $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
