@@ -3,7 +3,11 @@ param([Parameter(Mandatory=$true)][string]$WorkDir)
 $ErrorActionPreference = 'Stop'
 try {
   Add-Type -AssemblyName System.Windows.Forms
-  Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value 'ready'
+  $sessionId = (Get-Process -Id $PID).SessionId
+  $clips = @(Get-Process rdpclip -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
+  if ($sessionId -notin $clips) { Start-Process 'rdpclip.exe' | Out-Null; Start-Sleep -Seconds 2 }
+  $clips = @(Get-Process rdpclip -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
+  Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value "session=$sessionId; rdpclip=$($clips -join ',')"
   $deadline = [DateTime]::UtcNow.AddSeconds(40)
   $copied = $false
   $diagnostic = 'not checked'
@@ -11,7 +15,7 @@ try {
     try {
       $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
       $formats = [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','
-      $diagnostic = "formats=$formats; fileCount=$($files.Count)"
+      $diagnostic = "session=$sessionId; rdpclip=$($clips -join ','); formats=$formats; fileCount=$($files.Count)"
       if ($files.Count -eq 1 -and [IO.Path]::GetFileName($files[0]) -eq 'offer.bin') {
         [IO.File]::Copy($files[0], (Join-Path $WorkDir 'received.bin'))
         $copied = $true
