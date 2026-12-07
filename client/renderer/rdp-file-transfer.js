@@ -3,6 +3,9 @@
 // CLIPRDR file streams; local access is limited to the OS clipboard or file picker.
 (function (root) {
   const CHUNK_SIZE = 64 * 1024;
+  // Bounded read-ahead amortizes RDP round trips without approaching a 1 MiB
+  // WebSocket message limit. It is populated only after a consumer reads.
+  const VIRTUAL_READ_AHEAD = 512 * 1024;
   const TIMEOUT_MS = 30000;
 
   function createRdpFileTransfer({ getSession, Extension, onStatus, onRemoteFiles = () => {}, onClipboardFinished = () => {}, openFile, clipboardReceiver, virtualClipboard }) {
@@ -117,6 +120,7 @@
     function virtualOffer() {
       const revision = remoteRevision;
       const selected = remoteFiles.slice();
+      let cache = null;
       function assertCurrent() {
         if (revision !== remoteRevision || !getSession()) throw new Error('Удалённый буфер или сессия изменились.');
       }
@@ -127,10 +131,20 @@
         }
         const operation = virtualReadQueue.then(async () => {
           assertCurrent();
-          const bytes = await request(selected[index], 2, position, size);
+          const file = selected[index];
+          const length = file.size ?? file.fileSize;
+          if (cache && cache.index === index && position >= cache.position && position + size <= cache.position + cache.bytes.length) {
+            return cache.bytes.slice(position - cache.position, position - cache.position + size);
+          }
+          // Only read ahead when the descriptor supplies a trustworthy size.
+          // A short response is allowed and can still satisfy a smaller read.
+          const count = Number.isSafeInteger(length) && length >= position + size
+            ? Math.min(Math.max(size, VIRTUAL_READ_AHEAD), length - position) : size;
+          const bytes = await request(file, 2, position, count);
           assertCurrent();
-          if (bytes.length > size) throw new Error('Некорректный ответ на запрос файла.');
-          return bytes;
+          if (bytes.length > count) throw new Error('Некорректный ответ на запрос файла.');
+          cache = { index, position, bytes };
+          return bytes.slice(0, size);
         });
         virtualReadQueue = operation.catch(() => {});
         return operation;

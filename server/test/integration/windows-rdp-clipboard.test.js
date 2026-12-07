@@ -47,7 +47,12 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
   let session, clipboardReady=false, remoteOffer, remoteText, remoteClipboardEvents=0, forceEvents=0, currentOffer=null;
   let sourceHostCleanup=async()=>{};
   const {createRdpFileTransfer}=require('../../../client/renderer/rdp-file-transfer');
-  const transfer=createRdpFileTransfer({getSession:()=>session,Extension:iron.Extension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{remoteOffer=offer;},clear:async()=>{remoteOffer=null;}}});
+  const contentRequests=[];
+  function InstrumentedExtension(name,value) {
+    if (name==='request_file_contents' && value.flags===2) contentRequests.push({position:value.position,size:value.size});
+    return new iron.Extension(name,value);
+  }
+  const transfer=createRdpFileTransfer({getSession:()=>session,Extension:InstrumentedExtension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{remoteOffer=offer;},clear:async()=>{remoteOffer=null;}}});
   const b=new iron.SessionBuilder();
   transfer.setup(b);
   b.forceClipboardUpdateCallback(()=>{
@@ -221,7 +226,9 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       assert.ok(chunk.length>0,'empty remote file chunk');chunks.push(Buffer.from(chunk));pos+=chunk.length;
     }
     assert.deepEqual(Buffer.concat(chunks),expected,'remote file content received via CLIPRDR differs');
-    console.log(`Verified Windows-to-client file stream: ${expected.length} bytes, ${chunks.length} chunks, ${Date.now()-receiveStarted} ms`);
+    assert.ok(contentRequests.some(request=>request.size===512*1024),'read-ahead did not request a 512 KiB block');
+    assert.ok(contentRequests.length < chunks.length,'read-ahead did not reduce remote requests');
+    console.log(`Verified Windows-to-client file stream: ${expected.length} bytes, ${chunks.length} chunks, ${contentRequests.length} remote requests, ${Date.now()-receiveStarted} ms`);
     if (process.env.RDP_CLIPBOARD_NATIVE_HOST) {
       // Exercise the same native Windows virtual clipboard bridge as the app.
       // The consumer is in the CI user's local desktop, not the RDP desktop.

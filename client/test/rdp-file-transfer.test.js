@@ -176,3 +176,40 @@ test('forced reoffer re-advertises the current file list and does nothing after 
   transfer.reoffer();
   assert.equal(sent.length, 2);
 });
+
+test('virtual clipboard read-ahead is lazy, bounded, and invalidated on replacement', async () => {
+  const { transfer, callbacks, sent } = harness();
+  callbacks.files_available_callback([{ name: 'large', size: 1024 * 1024 + 3 }], 1);
+  const offer = transfer.virtualOffer();
+  assert.equal(sent.length, 0);
+  const first = offer.read(0, 0, 65536);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent[0].value.size, 512 * 1024);
+  const data = Buffer.alloc(512 * 1024, 42);
+  callbacks.file_contents_response_callback({ streamId: sent[0].value.stream_id, data });
+  assert.deepEqual(Buffer.from(await first), data.subarray(0, 65536));
+  assert.deepEqual(Buffer.from(await offer.read(0, 65536, 65536)), data.subarray(65536, 131072));
+  assert.equal(sent.length, 1);
+  const tail = offer.read(0, 1024 * 1024, 3);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent[1].value.size, 3);
+  callbacks.file_contents_response_callback({ streamId: sent[1].value.stream_id, data: Buffer.from('end') });
+  assert.equal(Buffer.from(await tail).toString(), 'end');
+  callbacks.files_available_callback([{ name: 'new', size: 3 }], 2);
+  await assert.rejects(offer.read(0, 0, 1), /буфер или сессия изменились/i);
+});
+
+test('read-ahead tolerates a short response without returning uncached bytes', async () => {
+  const { transfer, callbacks, sent } = harness();
+  callbacks.files_available_callback([{ name: 'large', size: 1000000 }], 1);
+  const offer = transfer.virtualOffer();
+  const first = offer.read(0, 0, 4);
+  await new Promise(resolve => setImmediate(resolve));
+  callbacks.file_contents_response_callback({ streamId: sent[0].value.stream_id, data: Buffer.from('ab') });
+  assert.equal(Buffer.from(await first).toString(), 'ab');
+  const next = offer.read(0, 2, 4);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent[1].value.position, 2);
+  callbacks.file_contents_response_callback({ streamId: sent[1].value.stream_id, data: Buffer.from('cdef') });
+  assert.equal(Buffer.from(await next).toString(), 'cdef');
+});
