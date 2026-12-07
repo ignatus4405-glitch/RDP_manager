@@ -183,7 +183,8 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       assert.ifError(nativeError);assert.equal(exit,0,`Local native clipboard consumer failed: ${stderr}; bridge active=${bridge.isActive()}; descriptors=${JSON.stringify(offer.files.map(file=>({name:file.name,size:file.size,isDirectory:file.isDirectory})))}`);
       assert.ok(nativeReads>0,'Native clipboard did not request remote bytes');
       assert.deepEqual(fs.readFileSync(output),expected,'native clipboard stream differs from remote file');
-      if (process.env.RDP_CLIPBOARD_MANAGED_DIAGNOSTIC === '1') {
+      if (process.env.RDP_CLIPBOARD_MANAGED_TEST === '1') {
+        const managedStarted=Date.now();
         const managedOutput=path.join(work,'managed-local.bin');
         const managed=require('node:child_process').spawn('powershell.exe',[
           '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
@@ -198,7 +199,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
         });
         assert.equal(managedExit,0,`Managed OLE consumer failed: ${managedStderr}`);
         assert.deepEqual(fs.readFileSync(managedOutput),expected,'managed clipboard stream differs from remote file');
-        console.log('Verified Windows-to-client managed OLE clipboard');
+        console.log(`Verified Windows-to-client managed OLE clipboard: ${expected.length} bytes, ${Date.now()-managedStarted} ms`);
       }
       bridge.clear(clipboardToken);
       console.log(`Verified Windows-to-client native OLE clipboard: ${expected.length} bytes, ${nativeReads} reads, ${Date.now()-nativeStarted} ms`);

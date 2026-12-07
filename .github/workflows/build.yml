@@ -93,7 +93,7 @@ jobs:
         run: |
           $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
           $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
-          $env:RDP_CLIPBOARD_MANAGED_DIAGNOSTIC = '1'
+          $env:RDP_CLIPBOARD_MANAGED_TEST = '1'
           $env:RDP_CLIPBOARD_NATIVE_HOST = (Resolve-Path 'client/build/rdp-virtual-clipboard.exe').Path
           $env:RDP_CLIPBOARD_NATIVE_CONSUMER = (Resolve-Path 'rdp-clipboard-native-consumer.exe').Path
           try { ./server/test/integration/windows-rdp-certificate.ps1 }
