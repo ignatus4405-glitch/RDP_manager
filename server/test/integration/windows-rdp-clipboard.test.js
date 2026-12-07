@@ -89,6 +89,7 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
       fs.rmSync(work,{recursive:true,force:true});
     });
     fs.copyFileSync(path.join(__dirname,'windows-rdp-clipboard-worker.ps1'),path.join(work,'worker.ps1'));
+    fs.copyFileSync(path.join(__dirname,'windows-rdp-clipboard-reader.cs'),path.join(work,'reader.cs'));
     const launch=require('node:child_process').spawnSync('powershell.exe',[
       '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'windows-rdp-clipboard-launcher.ps1'),
       '-WorkDir',work,'-UserName',process.env.RDP_S06_USERNAME,'-TaskName',taskName

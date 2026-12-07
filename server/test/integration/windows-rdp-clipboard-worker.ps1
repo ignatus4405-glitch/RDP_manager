@@ -3,6 +3,7 @@ param([Parameter(Mandatory=$true)][string]$WorkDir)
 $ErrorActionPreference = 'Stop'
 try {
   Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -Path (Join-Path $WorkDir 'reader.cs')
   $sessionId = (Get-Process -Id $PID).SessionId
   $clips = @(Get-Process rdpclip -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
   if ($sessionId -notin $clips) { Start-Process 'rdpclip.exe' | Out-Null; Start-Sleep -Seconds 2 }
@@ -29,8 +30,8 @@ try {
       $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
       $formats = [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','
       $diagnostic = "session=$sessionId; rdpclip=$($clips -join ','); formats=$formats; fileCount=$($files.Count)"
-      if ($files.Count -eq 1 -and [IO.Path]::GetFileName($files[0]) -eq 'offer.bin') {
-        [IO.File]::Copy($files[0], (Join-Path $WorkDir 'received.bin'))
+      if ($formats -match 'FileGroupDescriptorW') {
+        [RdpClipboardTestReader]::CopyFirstFile((Join-Path $WorkDir 'received.bin'))
         $copied = $true
       }
     } catch { $diagnostic = $_.Exception.Message; Start-Sleep -Milliseconds 200 }
