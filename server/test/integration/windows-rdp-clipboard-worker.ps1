@@ -40,7 +40,8 @@ try {
   if (-not $copied) { throw "Timed out waiting for or copying redirected clipboard file: $diagnostic" }
   $remoteFile = Join-Path $WorkDir 'remote.bin'
   $bytes = New-Object byte[] (2 * 1024 * 1024 + 37)
-  [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
   [IO.File]::WriteAllBytes($remoteFile, $bytes)
   $list = New-Object System.Collections.Specialized.StringCollection
   [void]$list.Add($remoteFile)
