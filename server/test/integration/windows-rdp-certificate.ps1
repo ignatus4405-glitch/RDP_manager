@@ -45,7 +45,13 @@ try {
         Write-Host "Testing file streams of $fileSize MiB at WebSocket limit $limit MiB"
         $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
         $code = $LASTEXITCODE
-        $output | ForEach-Object { Write-Host $_ }
+        $output | ForEach-Object {
+          Write-Host $_
+          if ($_ -match '^# Verified (client-to-Windows OLE file stream|Windows-to-client file stream):') {
+            $summary = $_.ToString() -replace '^#\s*', ''
+            Write-Host "::notice::WS limit $limit MiB; $summary"
+          }
+        }
         if ($code -ne 0) {
           $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
           Write-Host "::error::$details"
