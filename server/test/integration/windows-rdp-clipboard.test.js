@@ -89,6 +89,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     fs.writeFileSync(path.join(work,'size.txt'),String(sizeMiB));
     const explorerMode=process.env.RDP_CLIPBOARD_TEST_EXPLORER==='1';
     const folderMode=process.env.RDP_CLIPBOARD_TEST_FOLDER==='1';
+    if (process.env.RDP_CLIPBOARD_PROGRESS_TEST==='1' && sizeMiB===16 && (!process.env.RDP_CLIPBOARD_NATIVE_HOST || process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST!=='1')) throw new Error('Progress test requires native clipboard host and local Explorer');
     if (folderMode && (!explorerMode || !process.env.RDP_CLIPBOARD_NATIVE_HOST || process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST !== '1')) throw new Error('Folder test requires both Explorer endpoints and native clipboard host');
     if (explorerMode) fs.writeFileSync(path.join(work,'explorer-mode'),'1');
     if (folderMode) fs.writeFileSync(path.join(work,'folder-mode'),'1');
