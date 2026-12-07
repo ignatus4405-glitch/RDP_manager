@@ -17,6 +17,10 @@ try {
   }
   if ([System.Windows.Forms.Clipboard]::GetText() -ne 'rdp-ci-local-text') { throw "Timed out waiting for local clipboard text; session=$sessionId; rdpclip=$($clips -join ','); sessions=$sessions" }
   Set-Content -LiteralPath (Join-Path $WorkDir 'text-received') -Value 'ok'
+  [System.Windows.Forms.Clipboard]::SetText('rdp-ci-remote-text')
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'remote-text-received'))) { Start-Sleep -Milliseconds 200 }
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'remote-text-received'))) { throw 'Timed out waiting for remote text receipt' }
   $deadline = [DateTime]::UtcNow.AddSeconds(40)
   $copied = $false
   $diagnostic = 'not checked'

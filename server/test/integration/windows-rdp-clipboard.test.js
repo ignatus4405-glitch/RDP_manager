@@ -112,7 +112,9 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
     const text=new iron.ClipboardData();text.addText('text/plain','rdp-ci-local-text');
     await session.onClipboardPaste(text);
     await waitFor(()=>fs.existsSync(path.join(work,'text-received')),'local clipboard text',35000);
+    currentOffer=null;
     await waitFor(()=>remoteText==='rdp-ci-remote-text','remote clipboard text',35000);
+    fs.writeFileSync(path.join(work,'remote-text-received'),'done');
     // File size exceeds even the configured 1 MiB WS message limit.
     const filename=path.join(dir,'offer.bin');const localBytes=crypto.randomBytes(2*1024*1024+19);fs.writeFileSync(filename,localBytes);
     let reads=0;
