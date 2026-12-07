@@ -1,13 +1,19 @@
 name: Windows RDP clipboard integration
-# Explicitly run only on a disposable GitHub-hosted runner, never production.
+# This creates a disposable local Windows account and enables loopback RDP.
+# Run only on a disposable GitHub-hosted runner, never on production hosts.
 on:
   workflow_dispatch:
+    inputs:
+      observe_progress:
+        description: Observe the local Explorer window during an intentionally slowed 16 MiB paste
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   clipboard:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,8 +23,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
         shell: bash
-      - name: Exercise real RDP clipboard
+      - name: Build native clipboard test components
         shell: pwsh
         run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual C++ build tools not found' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          New-Item -ItemType Directory -Path client/build -Force | Out-Null
+          cmd /c "`"$vcvars`" && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE client\windows\virtual-clipboard.cpp client\windows\virtual-clipboard-host.cpp /Fe:client\build\rdp-virtual-clipboard.exe /link ole32.lib shell32.lib user32.lib uuid.lib crypt32.lib && cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE server\test\integration\windows-rdp-clipboard-native-consumer.cpp /Fe:rdp-clipboard-native-consumer.exe /link ole32.lib shell32.lib user32.lib uuid.lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise real RDP clipboard
+        shell: pwsh
+        env:
+          RDP_CLIPBOARD_PROGRESS_TEST: ${{ inputs.observe_progress && '1' || '0' }}
+        run: |
           $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
+          $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
+          $env:RDP_CLIPBOARD_LOCAL_EXPLORER_TEST = '1'
+          $env:RDP_CLIPBOARD_FOLDER_TEST = '1'
+          $env:RDP_CLIPBOARD_SOURCE_TEST = '1'
+          $env:RDP_CLIPBOARD_MANAGED_TEST = '1'
+          $env:RDP_CLIPBOARD_ELECTRON_PATH = (Resolve-Path 'node_modules/electron/dist/electron.exe').Path
+          $env:RDP_CLIPBOARD_NATIVE_HOST = (Resolve-Path 'client/build/rdp-virtual-clipboard.exe').Path
+          $env:RDP_CLIPBOARD_NATIVE_CONSUMER = (Resolve-Path 'rdp-clipboard-native-consumer.exe').Path
           ./server/test/integration/windows-rdp-certificate.ps1

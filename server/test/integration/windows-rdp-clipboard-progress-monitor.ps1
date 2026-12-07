@@ -23,11 +23,13 @@ public static class ExplorerProgressProbe {
       if (!matches.Contains(pid) || !IsWindowVisible(h)) return true;
       string cls = Class(h);
       if (cls == "CabinetWClass" || cls == "ExploreWClass") explorer = true;
-      if (cls == "OperationStatusWindow") operation = true;
-      EnumChildWindows(h, (child, unused) => {
-        if (IsWindowVisible(child) && Class(child) == "msctls_progress32") bar = true;
-        return true;
-      }, IntPtr.Zero);
+      if (cls == "OperationStatusWindow") {
+        operation = true;
+        EnumChildWindows(h, (child, unused) => {
+          if (IsWindowVisible(child) && Class(child) == "msctls_progress32") bar = true;
+          return true;
+        }, IntPtr.Zero);
+      }
       return true;
     }, IntPtr.Zero);
     return String.Format("explorer={0};operation={1};progressbar={2}", explorer, operation, bar);
