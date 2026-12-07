@@ -49,7 +49,7 @@ try {
         $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
         $code = $LASTEXITCODE
         $output | ForEach-Object { Write-Host $_ }
-        $summaries = @($output | ForEach-Object { $_.ToString() } | Where-Object { $_ -match '^# Verified (client-to-Windows (OLE file stream|Explorer paste|Explorer folder paste)|Windows-to-client (file stream|native OLE clipboard|managed OLE clipboard|Explorer paste|Explorer folder paste)):' } | ForEach-Object { $_ -replace '^#\s*', '' })
+        $summaries = @($output | ForEach-Object { $_.ToString() } | Where-Object { $_ -match '^# (Observed local Explorer progress monitor|Verified (client-to-Windows (OLE file stream|Explorer paste|Explorer folder paste)|Windows-to-client (file stream|native OLE clipboard|managed OLE clipboard|Explorer paste|Explorer folder paste))):' } | ForEach-Object { $_ -replace '^#\s*', '' })
         if ($summaries.Count -gt 0) { Write-Host "::notice::WS limit $limit MiB; $($summaries -join ' | ')" }
         if ($code -ne 0) {
           $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')

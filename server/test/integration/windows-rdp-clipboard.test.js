@@ -225,14 +225,15 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       // Exercise the same native Windows virtual clipboard bridge as the app.
       // The consumer is in the CI user's local desktop, not the RDP desktop.
       const {createWindowsVirtualClipboard}=require('../../../client/windows-virtual-clipboard');
-      let nativeReads=0, nativeError;
+      let nativeReads=0, nativeError, slowExplorerReads=false;
       const offer=remoteOffer;
       const bridge=createWindowsVirtualClipboard({executable:process.env.RDP_CLIPBOARD_NATIVE_HOST,sendRequest:request=>{
         nativeReads++;
-        offer.read(request.index,request.position,request.size).then(
+        const read=()=>offer.read(request.index,request.position,request.size).then(
           bytes=>bridge.respond({token:request.token,requestId:request.requestId,bytes}),
           error=>{nativeError=error;bridge.respond({token:request.token,requestId:request.requestId,error:true});}
         );
+        if (slowExplorerReads) setTimeout(read,80); else void read();
       }});
       t.after(()=>bridge.clear());
       const nativeStarted=Date.now();
@@ -273,7 +274,18 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
           console.log(`Verified Windows-to-client managed OLE clipboard: ${expected.length} bytes, ${Date.now()-managedStarted} ms`);
         }
       }
-      if (process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST === '1' && sizeMiB === 2) {
+      const progressTest=process.env.RDP_CLIPBOARD_PROGRESS_TEST==='1' && sizeMiB===16 && !folderMode;
+      if (process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST === '1' && (sizeMiB === 2 || progressTest)) {
+        let monitor;
+        if (progressTest) {
+          monitor=require('node:child_process').spawn('powershell.exe',[
+            '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',
+            path.join(__dirname,'windows-rdp-clipboard-progress-monitor.ps1'),'-WorkDir',work
+          ],{windowsHide:true,stdio:'ignore'});
+          t.after(()=>monitor.kill());
+          await waitFor(()=>fs.existsSync(path.join(work,'monitor-ready')),'Explorer progress monitor',30000);
+          slowExplorerReads=true;
+        }
         const readsBefore=nativeReads, pasteStarted=Date.now();
         const explorer=require('node:child_process').spawn('powershell.exe',[
           '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
@@ -291,6 +303,12 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
         assert.ok(nativeReads>readsBefore,'Local Explorer did not request remote file contents');
         assert.deepEqual(fs.readFileSync((folderMode?path.join(work,'local-paste','remote-folder','sub','nested.bin'):path.join(work,'local-paste','remote.bin'))),expected,'local Explorer paste differs from remote file');
         if (folderMode) assert.ok(fs.statSync(path.join(work,'local-paste','remote-folder','empty')).isDirectory(),'local paste omitted empty directory');
+        if (progressTest) {
+          slowExplorerReads=false;
+          fs.writeFileSync(path.join(work,'monitor-stop'),'stop');
+          await waitFor(()=>fs.existsSync(path.join(work,'monitor-result')),'Explorer progress monitor result',30000);
+          console.log(`Observed local Explorer progress monitor: ${fs.readFileSync(path.join(work,'monitor-result'),'utf8').trim()}`);
+        }
         console.log(`Verified Windows-to-client ${folderMode?'Explorer folder paste':'Explorer paste'}: ${expected.length} bytes, ${nativeReads-readsBefore} reads, ${Date.now()-pasteStarted} ms`);
       }
       bridge.clear(clipboardToken);
