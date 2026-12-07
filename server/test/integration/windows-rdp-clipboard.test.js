@@ -182,7 +182,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
         consumer.once('error',error=>{clearTimeout(timer);reject(error);});
         consumer.once('exit',code=>{clearTimeout(timer);resolve(code);});
       });
-      assert.ifError(nativeError);assert.equal(exit,0,`Local native clipboard consumer failed: ${stderr}`);
+      assert.ifError(nativeError);assert.equal(exit,0,`Local native clipboard consumer failed: ${stderr}; bridge active=${bridge.isActive()}; descriptors=${JSON.stringify(offer.files.map(file=>({name:file.name,size:file.size,isDirectory:file.isDirectory})))}`);
       assert.ok(nativeReads>0,'Native clipboard did not request remote bytes');
       assert.deepEqual(fs.readFileSync(output),expected,'native clipboard stream differs from remote file');
       bridge.clear(clipboardToken);
