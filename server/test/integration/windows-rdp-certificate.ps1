@@ -48,7 +48,7 @@ try {
         $code = $LASTEXITCODE
         $output | ForEach-Object {
           Write-Host $_
-          if ($_ -match '^# Verified (client-to-Windows (OLE file stream|Explorer paste)|Windows-to-client (file stream|native OLE clipboard|managed OLE clipboard)):') {
+          if ($_ -match '^# Verified (client-to-Windows (OLE file stream|Explorer paste)|Windows-to-client (file stream|native OLE clipboard|managed OLE clipboard|Explorer paste)):') {
             $summary = $_.ToString() -replace '^#\s*', ''
             Write-Host "::notice::WS limit $limit MiB; $summary"
           }

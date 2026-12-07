@@ -201,6 +201,24 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
         assert.deepEqual(fs.readFileSync(managedOutput),expected,'managed clipboard stream differs from remote file');
         console.log(`Verified Windows-to-client managed OLE clipboard: ${expected.length} bytes, ${Date.now()-managedStarted} ms`);
       }
+      if (process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST === '1' && sizeMiB === 2) {
+        const readsBefore=nativeReads, pasteStarted=Date.now();
+        const explorer=require('node:child_process').spawn('powershell.exe',[
+          '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
+          path.join(__dirname,'windows-rdp-clipboard-local-explorer.ps1'),'-WorkDir',work,'-ExpectedSize',String(expected.length)
+        ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
+        t.after(()=>explorer.kill());
+        let explorerError='';explorer.stderr.on('data',data=>{explorerError=(explorerError+data.toString()).slice(-4096);});
+        const explorerExit=await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{explorer.kill();reject(new Error('Local Explorer paste timed out'));},120000);
+          explorer.once('error',error=>{clearTimeout(timer);reject(error);});
+          explorer.once('exit',code=>{clearTimeout(timer);resolve(code);});
+        });
+        assert.ifError(nativeError);assert.equal(explorerExit,0,`Local Explorer paste failed: ${explorerError}`);
+        assert.ok(nativeReads>readsBefore,'Local Explorer did not request remote file contents');
+        assert.deepEqual(fs.readFileSync(path.join(work,'local-paste','remote.bin')),expected,'local Explorer paste differs from remote file');
+        console.log(`Verified Windows-to-client Explorer paste: ${expected.length} bytes, ${nativeReads-readsBefore} reads, ${Date.now()-pasteStarted} ms`);
+      }
       bridge.clear(clipboardToken);
       console.log(`Verified Windows-to-client native OLE clipboard: ${expected.length} bytes, ${nativeReads} reads, ${Date.now()-nativeStarted} ms`);
     }

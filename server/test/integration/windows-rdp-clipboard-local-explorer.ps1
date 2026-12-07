@@ -1,0 +1,46 @@
+# Runs on the disposable CI runner's local console desktop, not the RDP desktop.
+# Paste the application's OLE clipboard offer using the normal Explorer Ctrl+V.
+param([string]$WorkDir, [long]$ExpectedSize)
+$ErrorActionPreference = 'Stop'
+$window = $null
+try {
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LocalExplorerFocus {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
+  $destination = Join-Path $WorkDir 'local-paste'
+  [IO.Directory]::CreateDirectory($destination) | Out-Null
+  Start-Process explorer.exe -ArgumentList ('"{0}"' -f $destination) | Out-Null
+  $shell = New-Object -ComObject Shell.Application
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  while ([DateTime]::UtcNow -lt $deadline -and -not $window) {
+    foreach ($candidate in @($shell.Windows())) {
+      try { if ($candidate.Document.Folder.Self.Path -eq $destination) { $window = $candidate; break } } catch {}
+    }
+    if (-not $window) { Start-Sleep -Milliseconds 200 }
+  }
+  if (-not $window) { throw 'Local Explorer did not open destination folder' }
+  $hwnd = [IntPtr]::new([long]$window.HWND)
+  [void][LocalExplorerFocus]::SetForegroundWindow($hwnd)
+  Start-Sleep -Milliseconds 500
+  if ([LocalExplorerFocus]::GetForegroundWindow() -ne $hwnd) { throw 'Local Explorer did not receive focus' }
+  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  $target = Join-Path $destination 'remote.bin'
+  $deadline = [DateTime]::UtcNow.AddSeconds(90)
+  $done = $false
+  while ([DateTime]::UtcNow -lt $deadline -and -not $done) {
+    try {
+      $file = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+      try { $done = $file.Length -eq $ExpectedSize } finally { $file.Dispose() }
+    } catch {}
+    if (-not $done) { Start-Sleep -Milliseconds 200 }
+  }
+  if (-not $done) { throw 'Local Explorer did not finish pasting the remote file' }
+} finally {
+  if ($window) { try { $window.Quit() } catch {} }
+}
