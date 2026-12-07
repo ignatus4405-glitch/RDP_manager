@@ -95,6 +95,8 @@ jobs:
           $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
           $env:RDP_CLIPBOARD_LOCAL_EXPLORER_TEST = '1'
           $env:RDP_CLIPBOARD_FOLDER_TEST = '1'
+          $env:RDP_CLIPBOARD_SOURCE_TEST = '1'
+          $env:RDP_CLIPBOARD_ELECTRON_PATH = (Resolve-Path 'node_modules/electron/dist/electron.exe').Path
           $env:RDP_CLIPBOARD_MANAGED_TEST = '1'
           $env:RDP_CLIPBOARD_NATIVE_HOST = (Resolve-Path 'client/build/rdp-virtual-clipboard.exe').Path
           $env:RDP_CLIPBOARD_NATIVE_CONSUMER = (Resolve-Path 'rdp-clipboard-native-consumer.exe').Path

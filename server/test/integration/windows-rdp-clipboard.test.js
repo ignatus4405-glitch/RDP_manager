@@ -131,12 +131,56 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     const file={name:'offer.bin',size:localBytes.length,lastModified:Date.now(),slice(start,end){
       return {arrayBuffer:async()=>{reads++;const handle=await fs.promises.open(filename,'r');try {const data=Buffer.alloc(end-start);const {bytesRead}=await handle.read(data,0,data.length,start);return data.subarray(0,bytesRead);}finally{await handle.close();}}};
     }};
-    const localOffer=folderMode ? [
+    let localOffer=folderMode ? [
       {name:'local-folder',size:0,lastModified:Date.now(),isDirectory:true},
       {name:'sub',path:'local-folder',size:0,lastModified:Date.now(),isDirectory:true},
       {name:'empty',path:'local-folder',size:0,lastModified:Date.now(),isDirectory:true},
       {...file,name:'nested.bin',path:'local-folder\\sub'}
     ] : [file];
+    if (folderMode && process.env.RDP_CLIPBOARD_SOURCE_TEST === '1') {
+      const sourceParent=path.join(work,'local-source'), sourceRoot=path.join(sourceParent,'local-folder');
+      fs.mkdirSync(path.join(sourceRoot,'sub'),{recursive:true});fs.mkdirSync(path.join(sourceRoot,'empty'));
+      fs.writeFileSync(path.join(sourceRoot,'sub','nested.bin'),localBytes);
+      const copy=require('node:child_process').spawn('powershell.exe',[
+        '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
+        path.join(__dirname,'windows-rdp-clipboard-copy-source.ps1'),'-SourceParent',sourceParent,'-FolderName','local-folder'
+      ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
+      t.after(()=>copy.kill());
+      let copyError='';copy.stderr.on('data',data=>{copyError=(copyError+data.toString()).slice(-4096);});
+      const copyExit=await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{copy.kill();reject(new Error('Local Explorer copy timed out'));},60000);
+        copy.once('error',error=>{clearTimeout(timer);reject(error);});
+        copy.once('exit',code=>{clearTimeout(timer);resolve(code);});
+      });
+      assert.equal(copyExit,0,`Local Explorer copy failed: ${copyError}`);
+      assert.ok(process.env.RDP_CLIPBOARD_ELECTRON_PATH,'Electron binary required for real clipboard source');
+      const host=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_ELECTRON_PATH,[path.join(__dirname,'windows-rdp-clipboard-source-host.js')],{
+        windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,RDP_CLIPBOARD_ELECTRON_DATA:path.join(work,'electron-profile')}
+      });
+      t.after(()=>host.kill());
+      let hostError='';host.stderr.on('data',data=>{hostError=(hostError+data.toString()).slice(-4096);});
+      const pending=new Map();let requestId=0, hostStopped=false;
+      require('node:readline').createInterface({input:host.stdout}).on('line',line=>{
+        if(!line.startsWith('RDP_SOURCE '))return;
+        const message=JSON.parse(line.slice(11)), current=pending.get(message.id);
+        if(!current)return;pending.delete(message.id);clearTimeout(current.timer);
+        if(message.error)current.reject(new Error(message.error));else current.resolve(message.value);
+      });
+      const failHost=error=>{hostStopped=true;for(const current of pending.values()){clearTimeout(current.timer);current.reject(error);}pending.clear();};
+      host.stdin.on('error',failHost);host.on('error',failHost);host.on('exit',code=>failHost(new Error(`Electron clipboard source exited ${code}: ${hostError}`)));
+      const request=(action,values={})=>new Promise((resolve,reject)=>{
+        if(hostStopped)return reject(new Error(`Electron clipboard source unavailable: ${hostError}`));
+        const id=++requestId,timer=setTimeout(()=>{pending.delete(id);reject(new Error('Electron clipboard source timed out'));},30000);
+        pending.set(id,{resolve,reject,timer});host.stdin.write(JSON.stringify({id,action,...values})+'\n');
+      });
+      const snapshot=await request('inspect');
+      assert.ok(snapshot?.files?.some(entry=>entry.name==='nested.bin' && entry.path==='local-folder\\sub'));
+      assert.ok(snapshot.files.some(entry=>entry.name==='empty' && entry.isDirectory));
+      localOffer=snapshot.files.map(entry=>({...entry,slice(start,end){return {arrayBuffer:async()=>{
+        reads++;return Buffer.from(await request('read',{fileId:entry.id,offset:start,size:end-start}),'base64');
+      }}}}));
+      console.log('Verified local Explorer copy and Electron clipboard source');
+    }
     currentOffer='file';
     const sendStarted=Date.now();
     transfer.offer(localOffer);
