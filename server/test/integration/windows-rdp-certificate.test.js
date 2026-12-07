@@ -65,18 +65,18 @@ test('real Windows RDP TLS approval and IronRDP login via gateway', {timeout:180
     assert.equal(stopped,false,'RDP session ended before desktop and clipboard were ready');
     assert.ok(clipboardReady,'Windows CLIPRDR did not initialize');
     assert.ok(frameCount>0,'Windows desktop did not render a frame');
-    // The worker runs in the actual remote user's desktop via Win+R, not in
-    // the CI runner's separate desktop. Only this disposable runner is used.
+    // An interactive-only task runs on the remote user's RDP desktop rather
+    // than in the CI runner's separate session; no credentials are logged.
     const work=path.join(process.env.PUBLIC,`rdp-clipboard-ci-${crypto.randomBytes(8).toString('hex')}`);
+    const taskName=`RdpClipboardCi-${crypto.randomBytes(8).toString('hex')}`;
     fs.mkdirSync(work);t.after(()=>fs.rmSync(work,{recursive:true,force:true}));
+    t.after(()=>require('node:child_process').spawnSync('schtasks.exe',['/delete','/tn',taskName,'/f'],{stdio:'ignore'}));
     fs.copyFileSync(path.join(__dirname,'windows-rdp-clipboard-worker.ps1'),path.join(work,'worker.ps1'));
-    const send=(events)=>{const tx=new iron.InputTransaction();for(const event of events)tx.addEvent(event);session.applyInputs(tx);};
-    const key=iron.DeviceEvent;
-    send([key.keyPressed(0xe05b),key.keyPressed(0x13),key.keyReleased(0x13),key.keyReleased(0xe05b)]);
-    await new Promise(r=>setTimeout(r,1500));
-    const command=`powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "${path.join(work,'worker.ps1')}" "${work}"`;
-    for(const char of command) send([key.unicodePressed(char),key.unicodeReleased(char)]);
-    send([key.keyPressed(0x1c),key.keyReleased(0x1c)]);
+    const launch=require('node:child_process').spawnSync('powershell.exe',[
+      '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'windows-rdp-clipboard-launcher.ps1'),
+      '-WorkDir',work,'-UserName',process.env.RDP_S06_USERNAME,'-TaskName',taskName
+    ],{encoding:'utf8',timeout:30000});
+    assert.equal(launch.status,0,`Failed to launch interactive clipboard worker: ${launch.stderr}`);
     const waitFor=async (condition,label,timeout=45000)=>{
       const deadline=Date.now()+timeout;
       while(Date.now()<deadline){
