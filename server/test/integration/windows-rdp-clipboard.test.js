@@ -183,6 +183,23 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       assert.ifError(nativeError);assert.equal(exit,0,`Local native clipboard consumer failed: ${stderr}; bridge active=${bridge.isActive()}; descriptors=${JSON.stringify(offer.files.map(file=>({name:file.name,size:file.size,isDirectory:file.isDirectory})))}`);
       assert.ok(nativeReads>0,'Native clipboard did not request remote bytes');
       assert.deepEqual(fs.readFileSync(output),expected,'native clipboard stream differs from remote file');
+      if (process.env.RDP_CLIPBOARD_MANAGED_DIAGNOSTIC === '1') {
+        const managedOutput=path.join(work,'managed-local.bin');
+        const managed=require('node:child_process').spawn('powershell.exe',[
+          '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
+          path.join(__dirname,'windows-rdp-clipboard-managed-consumer.ps1'),'-Reader',path.join(work,'reader.cs'),'-OutputPath',managedOutput
+        ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
+        t.after(()=>managed.kill());
+        let managedStderr='';managed.stderr.on('data',data=>{managedStderr=(managedStderr+data.toString()).slice(-4096);});
+        const managedExit=await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{managed.kill();reject(new Error('Managed OLE consumer timed out'));},120000);
+          managed.once('error',error=>{clearTimeout(timer);reject(error);});
+          managed.once('exit',code=>{clearTimeout(timer);resolve(code);});
+        });
+        assert.equal(managedExit,0,`Managed OLE consumer failed: ${managedStderr}`);
+        assert.deepEqual(fs.readFileSync(managedOutput),expected,'managed clipboard stream differs from remote file');
+        console.log('Verified Windows-to-client managed OLE clipboard');
+      }
       bridge.clear(clipboardToken);
       console.log(`Verified Windows-to-client native OLE clipboard: ${expected.length} bytes, ${nativeReads} reads, ${Date.now()-nativeStarted} ms`);
     }

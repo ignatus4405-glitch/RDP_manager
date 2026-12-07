@@ -6,11 +6,17 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 
 public static class RdpClipboardTestReader {
+    [DllImport("ole32.dll")] private static extern int OleInitialize(IntPtr reserved);
+    [DllImport("ole32.dll")] private static extern void OleUninitialize();
     [DllImport("ole32.dll")] private static extern int OleGetClipboard(out IDataObject data);
     [DllImport("ole32.dll")] private static extern void ReleaseStgMedium(ref STGMEDIUM medium);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern ushort RegisterClipboardFormat(string name);
 
     public static void CopyFirstFile(string destination) {
+        Marshal.ThrowExceptionForHR(OleInitialize(IntPtr.Zero));
+        try { CopyFirstFileInitialized(destination); } finally { OleUninitialize(); }
+    }
+    private static void CopyFirstFileInitialized(string destination) {
         IDataObject data;
         Marshal.ThrowExceptionForHR(OleGetClipboard(out data));
         var format = new FORMATETC {
