@@ -94,6 +94,7 @@ jobs:
           $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
           $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
           $env:RDP_CLIPBOARD_LOCAL_EXPLORER_TEST = '1'
+          $env:RDP_CLIPBOARD_PROGRESS_TEST = '1'
           $env:RDP_CLIPBOARD_FOLDER_TEST = '1'
           $env:RDP_CLIPBOARD_SOURCE_TEST = '1'
           $env:RDP_CLIPBOARD_ELECTRON_PATH = (Resolve-Path 'node_modules/electron/dist/electron.exe').Path

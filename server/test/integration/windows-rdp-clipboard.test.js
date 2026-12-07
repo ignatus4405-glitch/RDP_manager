@@ -291,7 +291,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
         const explorer=require('node:child_process').spawn('powershell.exe',[
           '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
           path.join(__dirname,'windows-rdp-clipboard-local-explorer.ps1'),'-WorkDir',work,'-ExpectedSize',String(expected.length),
-          ...(folderMode?['-FolderMode']:[])
+          ...(folderMode?['-FolderMode']:[]),...(progressTest?['-ProbeProgress']:[])
         ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
         t.after(()=>explorer.kill());
         let explorerError='';explorer.stderr.on('data',data=>{explorerError=(explorerError+data.toString()).slice(-4096);});
@@ -308,7 +308,9 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
           slowExplorerReads=false;
           fs.writeFileSync(path.join(work,'monitor-stop'),'stop');
           await waitFor(()=>fs.existsSync(path.join(work,'monitor-result')),'Explorer progress monitor result',30000);
-          console.log(`Observed local Explorer progress monitor: ${fs.readFileSync(path.join(work,'monitor-result'),'utf8').trim()}`);
+          const {interpretProgressProbe}=require('./windows-rdp-clipboard-progress-result');
+          const observation=interpretProgressProbe(fs.readFileSync(path.join(work,'monitor-result'),'utf8'));
+          console.log(`Observed local Explorer progress monitor: ${JSON.stringify(observation)}`);
         }
         console.log(`Verified Windows-to-client ${folderMode?'Explorer folder paste':'Explorer paste'}: ${expected.length} bytes, ${nativeReads-readsBefore} reads, ${Date.now()-pasteStarted} ms`);
       }

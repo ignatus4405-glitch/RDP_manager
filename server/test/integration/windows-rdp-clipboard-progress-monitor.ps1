@@ -38,14 +38,19 @@ public static class ExplorerProgressProbe {
 '@
 $session = (Get-Process -Id $PID).SessionId
 Set-Content -LiteralPath (Join-Path $WorkDir 'monitor-ready') -Value 'ready'
-$everExplorer = $false; $everOperation = $false; $everBar = $false
+$everExplorer = $false; $everOperation = $false; $everBar = $false; $samples = 0
 $deadline = [DateTime]::UtcNow.AddSeconds(150)
 while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'monitor-stop'))) {
-  $ids = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
-  $state = [ExplorerProgressProbe]::Inspect([int[]]$ids)
-  $everExplorer = $everExplorer -or ($state -match 'explorer=True')
-  $everOperation = $everOperation -or ($state -match 'operation=True')
-  $everBar = $everBar -or ($state -match 'progressbar=True')
+  # Only observations between the keystroke and completed paste count.
+  if ((Test-Path -LiteralPath (Join-Path $WorkDir 'progress-paste-start')) -and
+      -not (Test-Path -LiteralPath (Join-Path $WorkDir 'progress-paste-finished'))) {
+    $ids = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
+    $state = [ExplorerProgressProbe]::Inspect([int[]]$ids)
+    $everExplorer = $everExplorer -or ($state -match 'explorer=True')
+    $everOperation = $everOperation -or ($state -match 'operation=True')
+    $everBar = $everBar -or ($state -match 'progressbar=True')
+    $samples++
+  }
   Start-Sleep -Milliseconds 200
 }
-Set-Content -LiteralPath (Join-Path $WorkDir 'monitor-result') -Value "explorer=$everExplorer;operation=$everOperation;progressbar=$everBar"
+Set-Content -LiteralPath (Join-Path $WorkDir 'monitor-result') -Value "explorer=$everExplorer;operation=$everOperation;progressbar=$everBar;samples=$samples"

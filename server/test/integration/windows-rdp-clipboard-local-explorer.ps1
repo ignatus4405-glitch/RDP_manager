@@ -1,6 +1,6 @@
 # Runs on the disposable CI runner's local console desktop, not the RDP desktop.
 # Paste the application's OLE clipboard offer using the normal Explorer Ctrl+V.
-param([string]$WorkDir, [long]$ExpectedSize, [switch]$FolderMode)
+param([string]$WorkDir, [long]$ExpectedSize, [switch]$FolderMode, [switch]$ProbeProgress)
 $ErrorActionPreference = 'Stop'
 $window = $null
 try {
@@ -29,6 +29,7 @@ public static class LocalExplorerFocus {
   [void][LocalExplorerFocus]::SetForegroundWindow($hwnd)
   Start-Sleep -Milliseconds 500
   if ([LocalExplorerFocus]::GetForegroundWindow() -ne $hwnd) { throw 'Local Explorer did not receive focus' }
+  if ($ProbeProgress) { Set-Content -LiteralPath (Join-Path $WorkDir 'progress-paste-start') -Value 'start' }
   [System.Windows.Forms.SendKeys]::SendWait('^v')
   $target = if ($FolderMode) { Join-Path $destination 'remote-folder\sub\nested.bin' } else { Join-Path $destination 'remote.bin' }
   $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -41,6 +42,7 @@ public static class LocalExplorerFocus {
     if (-not $done) { Start-Sleep -Milliseconds 200 }
   }
   if (-not $done) { throw 'Local Explorer did not finish pasting the remote file' }
+  if ($ProbeProgress) { Set-Content -LiteralPath (Join-Path $WorkDir 'progress-paste-finished') -Value 'finished' }
 } finally {
   if ($window) { try { $window.Quit() } catch {} }
 }
