@@ -34,7 +34,7 @@ public static class RdpClipboardTestReader {
                         Marshal.WriteInt32(readCount, 0);
                         stream.Read(buffer, buffer.Length, readCount);
                         count = Marshal.ReadInt32(readCount);
-                        if (count < 0 || count > buffer.Length || total + count > 8 * 1024 * 1024)
+                        if (count < 0 || count > buffer.Length || total + count > 32 * 1024 * 1024)
                             throw new InvalidOperationException("Unexpected clipboard stream length");
                         output.Write(buffer, 0, count);
                         total += count;

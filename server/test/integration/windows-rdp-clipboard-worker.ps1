@@ -22,7 +22,7 @@ try {
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'remote-text-received'))) { Start-Sleep -Milliseconds 200 }
   if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'remote-text-received'))) { throw 'Timed out waiting for remote text receipt' }
-  $deadline = [DateTime]::UtcNow.AddSeconds(40)
+  $deadline = [DateTime]::UtcNow.AddSeconds(120)
   $copied = $false
   $diagnostic = 'not checked'
   while ([DateTime]::UtcNow -lt $deadline -and -not $copied) {
@@ -39,7 +39,9 @@ try {
   }
   if (-not $copied) { throw "Timed out waiting for or copying redirected clipboard file: $diagnostic" }
   $remoteFile = Join-Path $WorkDir 'remote.bin'
-  $bytes = New-Object byte[] (2 * 1024 * 1024 + 37)
+  $sizeMiB = [int](Get-Content -LiteralPath (Join-Path $WorkDir 'size.txt') -Raw)
+  if ($sizeMiB -notin @(2, 16)) { throw 'Unsupported test file size' }
+  $bytes = New-Object byte[] ($sizeMiB * 1024 * 1024 + 37)
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
   [IO.File]::WriteAllBytes($remoteFile, $bytes)
@@ -47,7 +49,7 @@ try {
   [void]$list.Add($remoteFile)
   [System.Windows.Forms.Clipboard]::SetFileDropList($list)
   Set-Content -LiteralPath (Join-Path $WorkDir 'offered') -Value 'offered'
-  $deadline = [DateTime]::UtcNow.AddSeconds(40)
+  $deadline = [DateTime]::UtcNow.AddSeconds(120)
   while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'done'))) { Start-Sleep -Milliseconds 200 }
   if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'done'))) { throw 'Timed out waiting for remote file read' }
 } catch {

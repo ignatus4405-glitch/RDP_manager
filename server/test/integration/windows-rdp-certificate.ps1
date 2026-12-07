@@ -40,18 +40,22 @@ try {
     # Full file-stream integration is opt-in outside the dedicated Windows CI.
     # Only run this harness on a disposable runner, never a production host.
     if ($env:RDP_CLIPBOARD_WINDOWS_TEST -eq '1') {
-      $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
-      $code = $LASTEXITCODE
-      $output | ForEach-Object { Write-Host $_ }
-      if ($code -ne 0) {
-        $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-        Write-Host "::error::$details"
-        throw "Windows clipboard test failed at $limit MiB"
+      foreach ($fileSize in @('2', '16')) {
+        $env:RDP_CLIPBOARD_TEST_SIZE_MIB = $fileSize
+        Write-Host "Testing file streams of $fileSize MiB at WebSocket limit $limit MiB"
+        $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
+        $code = $LASTEXITCODE
+        $output | ForEach-Object { Write-Host $_ }
+        if ($code -ne 0) {
+          $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+          Write-Host "::error::$details"
+          throw "Windows clipboard test failed for $fileSize MiB files at $limit MiB message limit"
+        }
       }
     }
   }
 } finally {
-  Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST,Env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB -ErrorAction SilentlyContinue
+  Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST,Env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB,Env:RDP_CLIPBOARD_TEST_SIZE_MIB -ErrorAction SilentlyContinue
   Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
   Set-ItemProperty -Path $path -Name fDenyTSConnections -Value $prior
   if (-not $wasRunning) { Stop-Service TermService -Force -ErrorAction SilentlyContinue }

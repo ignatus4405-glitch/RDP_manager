@@ -10,7 +10,7 @@ const {db}=require('../../src/db'), {signToken}=require('../../src/auth'), route
 const {attachRdpGateway}=require('../../src/rdp-gateway');
 after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true});});
 
-test('real bidirectional Windows RDP clipboard file streams', {timeout:180000,skip:process.platform!=='win32'||process.env.RDP_S06_WINDOWS_TEST!=='1'||process.env.RDP_CLIPBOARD_WINDOWS_TEST!=='1'}, async t=>{
+test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,skip:process.platform!=='win32'||process.env.RDP_S06_WINDOWS_TEST!=='1'||process.env.RDP_CLIPBOARD_WINDOWS_TEST!=='1'}, async t=>{
   const user=Number(db.prepare("INSERT INTO users(username,password_hash,role) VALUES('ci','x','admin')").run().lastInsertRowid);
   const id=Number(db.prepare("INSERT INTO connections(type,name,address,port) VALUES('rdp','local Windows','127.0.0.1',3389)").run().lastInsertRowid);
   const app=express();app.use(express.json());app.use('/api',router);const server=http.createServer(app); const wss=attachRdpGateway(server);
@@ -83,6 +83,9 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:180000,sk
     const work=path.join(process.env.PUBLIC,`rdp-clipboard-ci-${crypto.randomBytes(8).toString('hex')}`);
     const taskName=`RdpClipboardCi-${crypto.randomBytes(8).toString('hex')}`;
     fs.mkdirSync(work);
+    const sizeMiB=Number(process.env.RDP_CLIPBOARD_TEST_SIZE_MIB || '2');
+    assert.ok([2,16].includes(sizeMiB),'unsupported test file size');
+    fs.writeFileSync(path.join(work,'size.txt'),String(sizeMiB));
     t.after(()=>{
       require('node:child_process').spawnSync('schtasks.exe',['/end','/tn',taskName],{stdio:'ignore'});
       require('node:child_process').spawnSync('schtasks.exe',['/delete','/tn',taskName,'/f'],{stdio:'ignore'});
@@ -118,28 +121,30 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:180000,sk
     fs.writeFileSync(path.join(work,'remote-text-received'),'done');
     console.log('Verified text clipboard in both directions');
     // File size exceeds even the configured 1 MiB WS message limit.
-    const filename=path.join(dir,'offer.bin');const localBytes=crypto.randomBytes(2*1024*1024+19);fs.writeFileSync(filename,localBytes);
+    const filename=path.join(dir,'offer.bin');const localBytes=crypto.randomBytes(sizeMiB*1024*1024+19);fs.writeFileSync(filename,localBytes);
     let reads=0;
     const file={name:'offer.bin',size:localBytes.length,lastModified:Date.now(),slice(start,end){
       return {arrayBuffer:async()=>{reads++;const handle=await fs.promises.open(filename,'r');try {const data=Buffer.alloc(end-start);const {bytesRead}=await handle.read(data,0,data.length,start);return data.subarray(0,bytesRead);}finally{await handle.close();}}};
     }};
     currentOffer='file';
+    const sendStarted=Date.now();
     transfer.offer([file]);
-    await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer');
+    await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer',120000);
     assert.ok(reads>0,'Windows did not request local file contents via CLIPRDR');
     assert.deepEqual(fs.readFileSync(path.join(work,'received.bin')),localBytes,'remote paste differs from local file');
-    console.log(`Verified client-to-Windows OLE file stream: ${localBytes.length} bytes, ${reads} reads`);
+    console.log(`Verified client-to-Windows OLE file stream: ${localBytes.length} bytes, ${reads} reads, ${Date.now()-sendStarted} ms`);
     await waitFor(()=>remoteOffer?.files.some(file=>file.name==='remote.bin'),'remote file descriptor');
     currentOffer=null;
     const index=remoteOffer.files.findIndex(file=>file.name==='remote.bin');
     const expected=fs.readFileSync(path.join(work,'remote.bin'));
+    const receiveStarted=Date.now();
     const chunks=[];
     for(let pos=0;pos<expected.length;){
       const chunk=await remoteOffer.read(index,pos,Math.min(65536,expected.length-pos));
       assert.ok(chunk.length>0,'empty remote file chunk');chunks.push(Buffer.from(chunk));pos+=chunk.length;
     }
     assert.deepEqual(Buffer.concat(chunks),expected,'remote file content received via CLIPRDR differs');
-    console.log(`Verified Windows-to-client file stream: ${expected.length} bytes, ${chunks.length} chunks`);
+    console.log(`Verified Windows-to-client file stream: ${expected.length} bytes, ${chunks.length} chunks, ${Date.now()-receiveStarted} ms`);
     fs.writeFileSync(path.join(work,'done'),'done');
     assert.ifError(runError);assert.equal(stopped,false,'RDP session ended during file transfer');
   } finally {
