@@ -35,15 +35,47 @@ test('real Windows RDP TLS approval and IronRDP login via gateway', {timeout:900
     assert.match(inspect.fingerprint,/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/);
     assert.equal((await post('/rdp/certificate/confirm',{connection_id:id,challenge:inspect.challenge})).status,200);
   }
-  globalThis.WebSocket=WebSocket;globalThis.CanvasRenderingContext2D=class {putImageData(){}};globalThis.Window=class {};globalThis.window=new Window();
+  globalThis.WebSocket=WebSocket;
+  let frameCount=0;
+  globalThis.ImageData=class {constructor(data,width,height){this.data=data;this.width=width;this.height=height;}};
+  globalThis.CanvasRenderingContext2D=class {putImageData(){frameCount++;}};globalThis.Window=class {};globalThis.window=new Window();
   window.performance=globalThis.performance;window.location={href:'http://localhost/',search:'',hostname:'localhost',port:'',protocol:'http:'};
   const iron=await import('ironrdp-wasm');
   await iron.default({module_or_path:fs.readFileSync(path.join(path.dirname(require.resolve('ironrdp-wasm')),'rdp_client_bg.wasm'))});
   const ticket=(await (await post('/rdp/ticket',{connection_id:id})).json()).ticket;
   const canvas={width:1024,height:768,getContext(){return new CanvasRenderingContext2D();}};
-  const b=new iron.SessionBuilder();b.username(process.env.RDP_S06_USERNAME);b.password(process.env.RDP_S06_PASSWORD);
+  let session, clipboardReady=false;
+  const {createRdpFileTransfer}=require('../../../client/renderer/rdp-file-transfer');
+  const transfer=createRdpFileTransfer({getSession:()=>session,Extension:iron.Extension,onStatus:()=>{}});
+  const b=new iron.SessionBuilder();
+  transfer.setup(b);
+  b.forceClipboardUpdateCallback(()=>{clipboardReady=true;});
+  b.remoteClipboardChangedCallback(()=>{});
+  b.username(process.env.RDP_S06_USERNAME);b.password(process.env.RDP_S06_PASSWORD);
   b.destination('127.0.0.1:3389');b.authToken('none');b.proxyAddress(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
   b.desktopSize(new iron.DesktopSize(1024,768));b.renderCanvas(canvas);b.setCursorStyleCallbackContext(canvas);b.setCursorStyleCallback(()=>{});
   b.extension(new iron.Extension('enable_credssp',true));
-  const session=await b.connect();assert.ok(session);session.shutdown();
+  session=await b.connect();assert.ok(session);
+  let stopped=false, runError;
+  const running=session.run().then(()=>{stopped=true;},error=>{stopped=true;runError=error;});
+  try {
+    const deadline=Date.now()+30000;
+    while ((!clipboardReady || !frameCount) && !stopped && Date.now()<deadline) await new Promise(r=>setTimeout(r,100));
+    assert.ifError(runError);
+    assert.equal(stopped,false,'RDP session ended before desktop and clipboard were ready');
+    assert.ok(clipboardReady,'Windows CLIPRDR did not initialize');
+    assert.ok(frameCount>0,'Windows desktop did not render a frame');
+    // Publish a real file larger than the configured 1 MiB message limit. This
+    // exercises file offer negotiation, not the remote paste or file bytes.
+    const filename=path.join(dir,'offer.bin');fs.writeFileSync(filename,Buffer.alloc(2*1024*1024,0x5a));
+    const file={name:'offer.bin',size:fs.statSync(filename).size,lastModified:Date.now(),slice(start,end){
+      return {arrayBuffer:async()=>{const handle=await fs.promises.open(filename,'r');try {const data=Buffer.alloc(end-start);const {bytesRead}=await handle.read(data,0,data.length,start);return data.subarray(0,bytesRead);}finally{await handle.close();}}};
+    }};
+    transfer.offer([file]);
+    await new Promise(r=>setTimeout(r,2000));
+    assert.ifError(runError);assert.equal(stopped,false,'RDP session ended after file offer');
+  } finally {
+    transfer.reset();session.shutdown();
+    await Promise.race([running,new Promise((_,reject)=>setTimeout(()=>reject(new Error('RDP shutdown timed out')),5000))]);
+  }
 });
