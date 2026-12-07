@@ -1,6 +1,7 @@
 'use strict';
 // Disposable Windows CI only. Electron's GUI executable does not reliably keep
 // stdin open on Windows, so use an authenticated, loopback-only test channel.
+if (process.platform !== 'win32' || !process.env.CI || !process.env.RUNNER_TEMP) throw new Error('Disposable Windows CI runner required');
 const { app, clipboard, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
