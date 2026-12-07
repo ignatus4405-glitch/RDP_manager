@@ -89,6 +89,8 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.equal(headers.headers.get('x-frame-options'), 'DENY');
   assert.equal(headers.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(headers.headers.get('strict-transport-security'), null);
+  const spoofed = await fetch(base + '/api/health', { headers: { 'X-Forwarded-Proto': 'https' } });
+  assert.equal(spoofed.headers.get('strict-transport-security'), null);
   assert.equal(headers.headers.get('x-powered-by'), null);
   for (const route of ['/', '/index.html']) {
     const panel = await get(route);
