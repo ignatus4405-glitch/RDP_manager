@@ -1,4 +1,4 @@
-name: Experimental Windows RDP clipboard
+name: Windows RDP clipboard integration
 # Explicitly run only on a disposable GitHub-hosted runner, never production.
 on:
   workflow_dispatch:

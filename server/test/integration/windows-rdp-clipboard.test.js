@@ -10,7 +10,7 @@ const {db}=require('../../src/db'), {signToken}=require('../../src/auth'), route
 const {attachRdpGateway}=require('../../src/rdp-gateway');
 after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true});});
 
-test('experimental bidirectional Windows RDP clipboard file streams', {timeout:180000,skip:process.platform!=='win32'||process.env.RDP_S06_WINDOWS_TEST!=='1'||process.env.RDP_CLIPBOARD_WINDOWS_TEST!=='1'}, async t=>{
+test('real bidirectional Windows RDP clipboard file streams', {timeout:180000,skip:process.platform!=='win32'||process.env.RDP_S06_WINDOWS_TEST!=='1'||process.env.RDP_CLIPBOARD_WINDOWS_TEST!=='1'}, async t=>{
   const user=Number(db.prepare("INSERT INTO users(username,password_hash,role) VALUES('ci','x','admin')").run().lastInsertRowid);
   const id=Number(db.prepare("INSERT INTO connections(type,name,address,port) VALUES('rdp','local Windows','127.0.0.1',3389)").run().lastInsertRowid);
   const app=express();app.use(express.json());app.use('/api',router);const server=http.createServer(app); const wss=attachRdpGateway(server);
@@ -116,6 +116,7 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
     currentOffer=null;
     await waitFor(()=>remoteText==='rdp-ci-remote-text','remote clipboard text',35000);
     fs.writeFileSync(path.join(work,'remote-text-received'),'done');
+    console.log('Verified text clipboard in both directions');
     // File size exceeds even the configured 1 MiB WS message limit.
     const filename=path.join(dir,'offer.bin');const localBytes=crypto.randomBytes(2*1024*1024+19);fs.writeFileSync(filename,localBytes);
     let reads=0;
@@ -127,6 +128,7 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
     await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer');
     assert.ok(reads>0,'Windows did not request local file contents via CLIPRDR');
     assert.deepEqual(fs.readFileSync(path.join(work,'received.bin')),localBytes,'remote paste differs from local file');
+    console.log(`Verified client-to-Windows OLE file stream: ${localBytes.length} bytes, ${reads} reads`);
     await waitFor(()=>remoteOffer?.files.some(file=>file.name==='remote.bin'),'remote file descriptor');
     currentOffer=null;
     const index=remoteOffer.files.findIndex(file=>file.name==='remote.bin');
@@ -137,6 +139,7 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
       assert.ok(chunk.length>0,'empty remote file chunk');chunks.push(Buffer.from(chunk));pos+=chunk.length;
     }
     assert.deepEqual(Buffer.concat(chunks),expected,'remote file content received via CLIPRDR differs');
+    console.log(`Verified Windows-to-client file stream: ${expected.length} bytes, ${chunks.length} chunks`);
     fs.writeFileSync(path.join(work,'done'),'done');
     assert.ifError(runError);assert.equal(stopped,false,'RDP session ended during file transfer');
   } finally {

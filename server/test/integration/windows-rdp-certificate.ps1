@@ -37,8 +37,8 @@ try {
       Write-Host "::error::$details"
       throw "Windows RDP integration failed at $limit MiB"
     }
-    # Experimental: opt in only on a disposable Windows CI runner. The normal
-    # CI test must not claim file-byte transfer until this diagnostic passes.
+    # Full file-stream integration is opt-in outside the dedicated Windows CI.
+    # Only run this harness on a disposable runner, never a production host.
     if ($env:RDP_CLIPBOARD_WINDOWS_TEST -eq '1') {
       $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
       $code = $LASTEXITCODE
@@ -46,7 +46,7 @@ try {
       if ($code -ne 0) {
         $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
         Write-Host "::error::$details"
-        throw "Experimental Windows clipboard test failed at $limit MiB"
+        throw "Windows clipboard test failed at $limit MiB"
       }
     }
   }
