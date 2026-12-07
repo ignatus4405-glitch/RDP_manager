@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = fs.readFileSync(path.join(__dirname, '../web/admin.js'), 'utf8');
 const statusScript = script.slice(0, script.indexOf('let token'));
 
 test('admin panel reports browser-side HTTP and HTTPS without trusting proxy headers', () => {

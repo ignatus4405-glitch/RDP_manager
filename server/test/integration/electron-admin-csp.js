@@ -1,0 +1,42 @@
+'use strict';
+// Disposable CI: the real server and Chromium enforce the delivered CSP.
+const { app, BrowserWindow } = require('electron');
+const { spawn } = require('node:child_process');
+const { createServer } = require('node:net');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-admin-csp-'));
+let child, window;
+const timer = setTimeout(() => { console.error('Admin CSP test timed out'); cleanup(1); }, 90000);
+function cleanup(code) { clearTimeout(timer); if (window && !window.isDestroyed()) window.destroy(); if (child) child.kill(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} app.exit(code); }
+async function freePort() { return new Promise((resolve, reject) => { const server = createServer(); server.on('error', reject); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)); }); }); }
+async function waitFor(fn, label) { for (let n = 0; n < 200; n++) { if (await fn()) return; await new Promise(resolve => setTimeout(resolve, 100)); } throw new Error(`Timed out: ${label}`); }
+app.whenReady().then(async () => {
+  const port = await freePort();
+  child = spawn('node', [path.join(__dirname, '../../src/index.js')], { env: { ...process.env, RDP_MANAGER_DATA: dir, RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_PORT: String(port), RDP_MANAGER_ADMIN_PASSWORD: 'initial-admin-test-passphrase' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = ''; child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { output += chunk; });
+  child.on('error', error => { console.error(error); cleanup(1); });
+  const base = `http://127.0.0.1:${port}`;
+  await waitFor(async () => { try { return (await fetch(base + '/api/health')).ok; } catch { return false; } }, 'server start');
+  const headers = await fetch(base); assert.match(headers.headers.get('content-security-policy'), /script-src 'self'/);
+  window = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  await window.loadURL(base);
+  const run = code => window.webContents.executeJavaScript(code);
+  await run(`document.getElementById('lUser').value='admin'; document.getElementById('lPass').value='initial-admin-test-passphrase'; document.getElementById('btnLogin').click();`);
+  await waitFor(() => run(`document.getElementById('requiredPasswordView').style.display === 'block'`), 'required password');
+  await run(`document.getElementById('requiredCurrent').value='initial-admin-test-passphrase'; document.getElementById('requiredNew').value='updated-admin-test-passphrase'; document.getElementById('requiredConfirm').value='updated-admin-test-passphrase'; document.getElementById('requiredPasswordForm').requestSubmit();`);
+  await waitFor(() => run(`document.getElementById('appView').style.display === 'block'`), 'dashboard');
+  await run(`document.getElementById('uLogin').value='csp-test'; document.getElementById('uName').value='<img src=x onerror=alert(1)>'; document.getElementById('uPass').value='temporary-test-passphrase'; document.getElementById('btnCreateUser').click();`);
+  await waitFor(() => run(`Array.from(document.querySelectorAll('#usersTable tr')).some(row => row.textContent.includes('csp-test'))`), 'create user');
+  assert.equal(await run(`document.querySelector('#usersTable img') === null`), true);
+  await run(`Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test')).querySelector('[data-action=reset]').click()`);
+  assert.equal(await run(`document.getElementById('resetDialog').open && document.getElementById('resetUserName').textContent === 'csp-test'`), true);
+  await run(`document.getElementById('resetPassword').value='replacement-test-passphrase'; document.getElementById('resetForm').requestSubmit();`);
+  await waitFor(() => run(`!document.getElementById('resetDialog').open`), 'password reset');
+  await run(`Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test')).querySelector('[data-action=toggle]').click()`);
+  await waitFor(() => run(`Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test'))?.textContent.includes('Отключена')`), 'disable user');
+  // An injected inline script must be rejected by Chromium's actual CSP.
+  await run(`window.cspMarker = 0; const injected = document.createElement('script'); injected.textContent = 'window.cspMarker=1'; document.body.appendChild(injected);`);
+  assert.equal(await run('window.cspMarker'), 0);
+  console.log('Admin CSP: login, required password, user creation, reset and disable verified; inline script blocked');
+  cleanup(0);
+}).catch(error => { console.error(error); cleanup(1); });
