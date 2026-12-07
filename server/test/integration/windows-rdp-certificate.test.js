@@ -69,8 +69,12 @@ test('real Windows RDP TLS approval and IronRDP login via gateway', {timeout:180
     // than in the CI runner's separate session; no credentials are logged.
     const work=path.join(process.env.PUBLIC,`rdp-clipboard-ci-${crypto.randomBytes(8).toString('hex')}`);
     const taskName=`RdpClipboardCi-${crypto.randomBytes(8).toString('hex')}`;
-    fs.mkdirSync(work);t.after(()=>fs.rmSync(work,{recursive:true,force:true}));
-    t.after(()=>require('node:child_process').spawnSync('schtasks.exe',['/delete','/tn',taskName,'/f'],{stdio:'ignore'}));
+    fs.mkdirSync(work);
+    t.after(()=>{
+      require('node:child_process').spawnSync('schtasks.exe',['/end','/tn',taskName],{stdio:'ignore'});
+      require('node:child_process').spawnSync('schtasks.exe',['/delete','/tn',taskName,'/f'],{stdio:'ignore'});
+      fs.rmSync(work,{recursive:true,force:true});
+    });
     fs.copyFileSync(path.join(__dirname,'windows-rdp-clipboard-worker.ps1'),path.join(work,'worker.ps1'));
     const launch=require('node:child_process').spawnSync('powershell.exe',[
       '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'windows-rdp-clipboard-launcher.ps1'),
