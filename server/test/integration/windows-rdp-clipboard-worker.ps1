@@ -1,0 +1,34 @@
+# Executed inside the disposable CI RDP user's desktop, never on production hosts.
+param([Parameter(Mandatory=$true)][string]$WorkDir)
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Windows.Forms
+  Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value 'ready'
+  $deadline = [DateTime]::UtcNow.AddSeconds(40)
+  $copied = $false
+  while ([DateTime]::UtcNow -lt $deadline -and -not $copied) {
+    try {
+      $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
+      if ($files.Count -eq 1 -and [IO.Path]::GetFileName($files[0]) -eq 'offer.bin') {
+        [IO.File]::Copy($files[0], (Join-Path $WorkDir 'received.bin'))
+        $copied = $true
+      }
+    } catch { Start-Sleep -Milliseconds 200 }
+    if (-not $copied) { Start-Sleep -Milliseconds 200 }
+  }
+  if (-not $copied) { throw 'Timed out waiting for or copying redirected clipboard file' }
+  $remoteFile = Join-Path $WorkDir 'remote.bin'
+  $bytes = New-Object byte[] (2 * 1024 * 1024 + 37)
+  [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  [IO.File]::WriteAllBytes($remoteFile, $bytes)
+  $list = New-Object System.Collections.Specialized.StringCollection
+  [void]$list.Add($remoteFile)
+  [System.Windows.Forms.Clipboard]::SetFileDropList($list)
+  Set-Content -LiteralPath (Join-Path $WorkDir 'offered') -Value 'offered'
+  $deadline = [DateTime]::UtcNow.AddSeconds(40)
+  while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'done'))) { Start-Sleep -Milliseconds 200 }
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'done'))) { throw 'Timed out waiting for remote file read' }
+} catch {
+  [IO.File]::WriteAllText((Join-Path $WorkDir 'error.txt'), $_.ToString())
+  exit 1
+}
