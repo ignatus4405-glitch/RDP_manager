@@ -6,17 +6,20 @@ try {
   Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value 'ready'
   $deadline = [DateTime]::UtcNow.AddSeconds(40)
   $copied = $false
+  $diagnostic = 'not checked'
   while ([DateTime]::UtcNow -lt $deadline -and -not $copied) {
     try {
       $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
+      $formats = [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','
+      $diagnostic = "formats=$formats; fileCount=$($files.Count)"
       if ($files.Count -eq 1 -and [IO.Path]::GetFileName($files[0]) -eq 'offer.bin') {
         [IO.File]::Copy($files[0], (Join-Path $WorkDir 'received.bin'))
         $copied = $true
       }
-    } catch { Start-Sleep -Milliseconds 200 }
+    } catch { $diagnostic = $_.Exception.Message; Start-Sleep -Milliseconds 200 }
     if (-not $copied) { Start-Sleep -Milliseconds 200 }
   }
-  if (-not $copied) { throw 'Timed out waiting for or copying redirected clipboard file' }
+  if (-not $copied) { throw "Timed out waiting for or copying redirected clipboard file: $diagnostic" }
   $remoteFile = Join-Path $WorkDir 'remote.bin'
   $bytes = New-Object byte[] (2 * 1024 * 1024 + 37)
   [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
