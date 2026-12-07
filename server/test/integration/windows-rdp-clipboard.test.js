@@ -44,12 +44,21 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
   await iron.default({module_or_path:fs.readFileSync(path.join(path.dirname(require.resolve('ironrdp-wasm')),'rdp_client_bg.wasm'))});
   const ticket=(await (await post('/rdp/ticket',{connection_id:id})).json()).ticket;
   const canvas={width:1024,height:768,getContext(){return new CanvasRenderingContext2D();}};
-  let session, clipboardReady=false, remoteOffer, remoteText, remoteClipboardEvents=0;
+  let session, clipboardReady=false, remoteOffer, remoteText, remoteClipboardEvents=0, forceEvents=0, currentOffer=null;
   const {createRdpFileTransfer}=require('../../../client/renderer/rdp-file-transfer');
   const transfer=createRdpFileTransfer({getSession:()=>session,Extension:iron.Extension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{remoteOffer=offer;},clear:async()=>{remoteOffer=null;}}});
   const b=new iron.SessionBuilder();
   transfer.setup(b);
-  b.forceClipboardUpdateCallback(()=>{clipboardReady=true;});
+  b.forceClipboardUpdateCallback(()=>{
+    clipboardReady=true;forceEvents++;
+    // Match the application's reoffer when CLIPRDR asks for local formats.
+    if (session && currentOffer === 'text') {
+      const text=new iron.ClipboardData();text.addText('text/plain','rdp-ci-local-text');
+      void session.onClipboardPaste(text).catch(()=>{});
+    } else if (session && currentOffer === 'file') {
+      try { transfer.reoffer(); } catch {}
+    }
+  });
   b.remoteClipboardChangedCallback(data=>{
     remoteClipboardEvents++;
     if (!data || data.isEmpty()) return;
@@ -89,7 +98,7 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
       const deadline=Date.now()+timeout;
       while(Date.now()<deadline){
         const errorFile=path.join(work,'error.txt');
-        if(fs.existsSync(errorFile)) throw new Error('Remote clipboard worker: '+fs.readFileSync(errorFile,'utf8')+`; client clipboard callbacks=${remoteClipboardEvents}; matching remote text=${remoteText==='rdp-ci-remote-text'}`);
+        if(fs.existsSync(errorFile)) throw new Error('Remote clipboard worker: '+fs.readFileSync(errorFile,'utf8')+`; client clipboard callbacks=${remoteClipboardEvents}; matching remote text=${remoteText==='rdp-ci-remote-text'}; force events=${forceEvents}`);
         if(runError) throw runError;
         if(stopped) throw new Error('RDP session ended while waiting for '+label);
         if(await condition()) return;
@@ -98,6 +107,8 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
       throw new Error('Timed out waiting for '+label);
     };
     await waitFor(()=>fs.existsSync(path.join(work,'ready')),'remote worker');
+    await new Promise(r=>setTimeout(r,1000));
+    currentOffer='text';
     const text=new iron.ClipboardData();text.addText('text/plain','rdp-ci-local-text');
     await session.onClipboardPaste(text);
     await waitFor(()=>fs.existsSync(path.join(work,'text-received')),'local clipboard text',35000);
@@ -108,11 +119,13 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
     const file={name:'offer.bin',size:localBytes.length,lastModified:Date.now(),slice(start,end){
       return {arrayBuffer:async()=>{reads++;const handle=await fs.promises.open(filename,'r');try {const data=Buffer.alloc(end-start);const {bytesRead}=await handle.read(data,0,data.length,start);return data.subarray(0,bytesRead);}finally{await handle.close();}}};
     }};
+    currentOffer='file';
     transfer.offer([file]);
     await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer');
     assert.ok(reads>0,'Windows did not request local file contents via CLIPRDR');
     assert.deepEqual(fs.readFileSync(path.join(work,'received.bin')),localBytes,'remote paste differs from local file');
     await waitFor(()=>remoteOffer?.files.some(file=>file.name==='remote.bin'),'remote file descriptor');
+    currentOffer=null;
     const index=remoteOffer.files.findIndex(file=>file.name==='remote.bin');
     const expected=fs.readFileSync(path.join(work,'remote.bin'));
     const chunks=[];

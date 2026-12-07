@@ -8,8 +8,8 @@ try {
   if ($sessionId -notin $clips) { Start-Process 'rdpclip.exe' | Out-Null; Start-Sleep -Seconds 2 }
   $clips = @(Get-Process rdpclip -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
   $sessions = (& query.exe session | Out-String).Trim()
-  Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value "session=$sessionId; rdpclip=$($clips -join ','); sessions=$sessions"
   [System.Windows.Forms.Clipboard]::SetText('rdp-ci-remote-text')
+  Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value "session=$sessionId; rdpclip=$($clips -join ','); sessions=$sessions"
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   while ([DateTime]::UtcNow -lt $deadline) {
     try { if ([System.Windows.Forms.Clipboard]::GetText() -eq 'rdp-ci-local-text') { break } } catch {}
