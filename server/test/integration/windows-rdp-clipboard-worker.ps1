@@ -58,7 +58,8 @@ public static class RdpTestForeground {
           Start-Sleep -Milliseconds 500
           if ([RdpTestForeground]::GetForegroundWindow() -ne $hwnd) { throw 'Explorer did not receive foreground focus' }
           Set-Content -LiteralPath (Join-Path $WorkDir 'explorer-ready') -Value 'ready'
-          $target = Join-Path $pasteDir 'offer.bin'
+          $folderMode = Test-Path -LiteralPath (Join-Path $WorkDir 'folder-mode')
+          $target = if ($folderMode) { Join-Path $pasteDir 'local-folder\sub\nested.bin' } else { Join-Path $pasteDir 'offer.bin' }
           $sizeMiB = [int](Get-Content -LiteralPath (Join-Path $WorkDir 'size.txt') -Raw)
           $expectedSize = $sizeMiB * 1024 * 1024 + 19
           $pasteDeadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -66,7 +67,7 @@ public static class RdpTestForeground {
             try {
               $source = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
               try {
-                if ($source.Length -eq $expectedSize) {
+                if ($source.Length -eq $expectedSize -and (-not $folderMode -or (Test-Path -LiteralPath (Join-Path $pasteDir 'local-folder\empty') -PathType Container))) {
                   $dest = [IO.File]::Open((Join-Path $WorkDir 'received.bin'), [IO.FileMode]::Create)
                   try { $source.CopyTo($dest) } finally { $dest.Dispose() }
                   $copied = $true
@@ -76,6 +77,7 @@ public static class RdpTestForeground {
             if (-not $copied) { Start-Sleep -Milliseconds 200 }
           }
           if (-not $copied) { throw 'Explorer did not complete the clipboard paste' }
+          if ($folderMode -and -not (Test-Path -LiteralPath (Join-Path $pasteDir 'local-folder\empty') -PathType Container)) { throw 'Remote paste omitted empty directory' }
         } else {
           [RdpClipboardTestReader]::CopyFirstFile((Join-Path $WorkDir 'received.bin'))
           $copied = $true
@@ -89,7 +91,13 @@ public static class RdpTestForeground {
     if (-not $copied) { Start-Sleep -Milliseconds 200 }
   }
   if (-not $copied) { throw "Timed out waiting for or copying redirected clipboard file: $diagnostic" }
-  $remoteFile = Join-Path $WorkDir 'remote.bin'
+  $folderMode = Test-Path -LiteralPath (Join-Path $WorkDir 'folder-mode')
+  $remoteRoot = Join-Path $WorkDir 'remote-folder'
+  if ($folderMode) {
+    [IO.Directory]::CreateDirectory((Join-Path $remoteRoot 'sub')) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $remoteRoot 'empty')) | Out-Null
+    $remoteFile = Join-Path $remoteRoot 'sub\nested.bin'
+  } else { $remoteFile = Join-Path $WorkDir 'remote.bin' }
   $sizeMiB = [int](Get-Content -LiteralPath (Join-Path $WorkDir 'size.txt') -Raw)
   if ($sizeMiB -notin @(2, 16)) { throw 'Unsupported test file size' }
   $bytes = New-Object byte[] ($sizeMiB * 1024 * 1024 + 37)
@@ -97,7 +105,7 @@ public static class RdpTestForeground {
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
   [IO.File]::WriteAllBytes($remoteFile, $bytes)
   $list = New-Object System.Collections.Specialized.StringCollection
-  [void]$list.Add($remoteFile)
+  if ($folderMode) { [void]$list.Add($remoteRoot) } else { [void]$list.Add($remoteFile) }
   [System.Windows.Forms.Clipboard]::SetFileDropList($list)
   Set-Content -LiteralPath (Join-Path $WorkDir 'offered') -Value 'offered'
   $deadline = [DateTime]::UtcNow.AddSeconds(120)

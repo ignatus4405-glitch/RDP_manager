@@ -1,6 +1,6 @@
 # Runs on the disposable CI runner's local console desktop, not the RDP desktop.
 # Paste the application's OLE clipboard offer using the normal Explorer Ctrl+V.
-param([string]$WorkDir, [long]$ExpectedSize)
+param([string]$WorkDir, [long]$ExpectedSize, [switch]$FolderMode)
 $ErrorActionPreference = 'Stop'
 $window = $null
 try {
@@ -30,13 +30,13 @@ public static class LocalExplorerFocus {
   Start-Sleep -Milliseconds 500
   if ([LocalExplorerFocus]::GetForegroundWindow() -ne $hwnd) { throw 'Local Explorer did not receive focus' }
   [System.Windows.Forms.SendKeys]::SendWait('^v')
-  $target = Join-Path $destination 'remote.bin'
+  $target = if ($FolderMode) { Join-Path $destination 'remote-folder\sub\nested.bin' } else { Join-Path $destination 'remote.bin' }
   $deadline = [DateTime]::UtcNow.AddSeconds(90)
   $done = $false
   while ([DateTime]::UtcNow -lt $deadline -and -not $done) {
     try {
       $file = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
-      try { $done = $file.Length -eq $ExpectedSize } finally { $file.Dispose() }
+      try { $done = ($file.Length -eq $ExpectedSize) -and (-not $FolderMode -or (Test-Path -LiteralPath (Join-Path $destination 'remote-folder\empty') -PathType Container)) } finally { $file.Dispose() }
     } catch {}
     if (-not $done) { Start-Sleep -Milliseconds 200 }
   }

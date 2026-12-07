@@ -87,7 +87,10 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     assert.ok([2,16].includes(sizeMiB),'unsupported test file size');
     fs.writeFileSync(path.join(work,'size.txt'),String(sizeMiB));
     const explorerMode=process.env.RDP_CLIPBOARD_TEST_EXPLORER==='1';
+    const folderMode=process.env.RDP_CLIPBOARD_TEST_FOLDER==='1';
+    if (folderMode && !explorerMode) throw new Error('Folder test requires remote Explorer');
     if (explorerMode) fs.writeFileSync(path.join(work,'explorer-mode'),'1');
+    if (folderMode) fs.writeFileSync(path.join(work,'folder-mode'),'1');
     t.after(()=>{
       require('node:child_process').spawnSync('schtasks.exe',['/end','/tn',taskName],{stdio:'ignore'});
       require('node:child_process').spawnSync('schtasks.exe',['/delete','/tn',taskName,'/f'],{stdio:'ignore'});
@@ -128,9 +131,15 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     const file={name:'offer.bin',size:localBytes.length,lastModified:Date.now(),slice(start,end){
       return {arrayBuffer:async()=>{reads++;const handle=await fs.promises.open(filename,'r');try {const data=Buffer.alloc(end-start);const {bytesRead}=await handle.read(data,0,data.length,start);return data.subarray(0,bytesRead);}finally{await handle.close();}}};
     }};
+    const localOffer=folderMode ? [
+      {name:'local-folder',size:0,lastModified:Date.now(),isDirectory:true},
+      {name:'sub',path:'local-folder',size:0,lastModified:Date.now(),isDirectory:true},
+      {name:'empty',path:'local-folder',size:0,lastModified:Date.now(),isDirectory:true},
+      {...file,name:'nested.bin',path:'local-folder\\sub'}
+    ] : [file];
     currentOffer='file';
     const sendStarted=Date.now();
-    transfer.offer([file]);
+    transfer.offer(localOffer);
     if (explorerMode) {
       await waitFor(()=>fs.existsSync(path.join(work,'explorer-ready')),'Explorer window');
       const tx=new iron.InputTransaction(), key=iron.DeviceEvent;
@@ -140,11 +149,16 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer',120000);
     assert.ok(reads>0,'Windows did not request local file contents via CLIPRDR');
     assert.deepEqual(fs.readFileSync(path.join(work,'received.bin')),localBytes,'remote paste differs from local file');
-    console.log(`Verified client-to-Windows ${explorerMode?'Explorer paste':'OLE file stream'}: ${localBytes.length} bytes, ${reads} reads, ${Date.now()-sendStarted} ms`);
-    await waitFor(()=>remoteOffer?.files.some(file=>file.name==='remote.bin'),'remote file descriptor');
+    console.log(`Verified client-to-Windows ${folderMode?'Explorer folder paste':explorerMode?'Explorer paste':'OLE file stream'}: ${localBytes.length} bytes, ${reads} reads, ${Date.now()-sendStarted} ms`);
+    const remoteName=folderMode?'nested.bin':'remote.bin';
+    await waitFor(()=>remoteOffer?.files.some(file=>file.name===remoteName),'remote file descriptor');
     currentOffer=null;
-    const index=remoteOffer.files.findIndex(file=>file.name==='remote.bin');
-    const expected=fs.readFileSync(path.join(work,'remote.bin'));
+    const index=remoteOffer.files.findIndex(file=>file.name===remoteName);
+    const expected=fs.readFileSync(folderMode?path.join(work,'remote-folder','sub','nested.bin'):path.join(work,'remote.bin'));
+    if (folderMode) {
+      assert.ok(remoteOffer.files.some(file=>file.name==='remote-folder' && file.isDirectory),'missing remote root directory');
+      assert.ok(remoteOffer.files.some(file=>file.name==='empty' && file.isDirectory),'missing remote empty directory');
+    }
     const receiveStarted=Date.now();
     const chunks=[];
     for(let pos=0;pos<expected.length;){
@@ -172,6 +186,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       bridge.activate(clipboardToken);
       await new Promise(resolve=>setTimeout(resolve,200));
       assert.equal(nativeReads,0,'Native clipboard eagerly fetched file data before paste');
+      if (!folderMode) {
       const output=path.join(work,'native-local.bin');
       assert.ok(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,'native clipboard consumer is required');
       const consumer=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,[output],{windowsHide:true,stdio:['ignore','pipe','pipe']});
@@ -203,11 +218,13 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
         assert.deepEqual(fs.readFileSync(managedOutput),expected,'managed clipboard stream differs from remote file');
         console.log(`Verified Windows-to-client managed OLE clipboard: ${expected.length} bytes, ${Date.now()-managedStarted} ms`);
       }
+      }
       if (process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST === '1' && sizeMiB === 2) {
         const readsBefore=nativeReads, pasteStarted=Date.now();
         const explorer=require('node:child_process').spawn('powershell.exe',[
           '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
-          path.join(__dirname,'windows-rdp-clipboard-local-explorer.ps1'),'-WorkDir',work,'-ExpectedSize',String(expected.length)
+          path.join(__dirname,'windows-rdp-clipboard-local-explorer.ps1'),'-WorkDir',work,'-ExpectedSize',String(expected.length),
+          ...(folderMode?['-FolderMode']:[])
         ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
         t.after(()=>explorer.kill());
         let explorerError='';explorer.stderr.on('data',data=>{explorerError=(explorerError+data.toString()).slice(-4096);});
@@ -218,11 +235,12 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
         });
         assert.ifError(nativeError);assert.equal(explorerExit,0,`Local Explorer paste failed: ${explorerError}`);
         assert.ok(nativeReads>readsBefore,'Local Explorer did not request remote file contents');
-        assert.deepEqual(fs.readFileSync(path.join(work,'local-paste','remote.bin')),expected,'local Explorer paste differs from remote file');
-        console.log(`Verified Windows-to-client Explorer paste: ${expected.length} bytes, ${nativeReads-readsBefore} reads, ${Date.now()-pasteStarted} ms`);
+        assert.deepEqual(fs.readFileSync((folderMode?path.join(work,'local-paste','remote-folder','sub','nested.bin'):path.join(work,'local-paste','remote.bin'))),expected,'local Explorer paste differs from remote file');
+        if (folderMode) assert.ok(fs.statSync(path.join(work,'local-paste','remote-folder','empty')).isDirectory(),'local paste omitted empty directory');
+        console.log(`Verified Windows-to-client ${folderMode?'Explorer folder paste':'Explorer paste'}: ${expected.length} bytes, ${nativeReads-readsBefore} reads, ${Date.now()-pasteStarted} ms`);
       }
       bridge.clear(clipboardToken);
-      console.log(`Verified Windows-to-client native OLE clipboard: ${expected.length} bytes, ${nativeReads} reads, ${Date.now()-nativeStarted} ms`);
+      if (!folderMode) console.log(`Verified Windows-to-client native OLE clipboard: ${expected.length} bytes, ${nativeReads} reads, ${Date.now()-nativeStarted} ms`);
     }
     fs.writeFileSync(path.join(work,'done'),'done');
     assert.ifError(runError);assert.equal(stopped,false,'RDP session ended during file transfer');
