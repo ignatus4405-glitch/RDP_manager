@@ -86,6 +86,8 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     const sizeMiB=Number(process.env.RDP_CLIPBOARD_TEST_SIZE_MIB || '2');
     assert.ok([2,16].includes(sizeMiB),'unsupported test file size');
     fs.writeFileSync(path.join(work,'size.txt'),String(sizeMiB));
+    const explorerMode=process.env.RDP_CLIPBOARD_TEST_EXPLORER==='1';
+    if (explorerMode) fs.writeFileSync(path.join(work,'explorer-mode'),'1');
     t.after(()=>{
       require('node:child_process').spawnSync('schtasks.exe',['/end','/tn',taskName],{stdio:'ignore'});
       require('node:child_process').spawnSync('schtasks.exe',['/delete','/tn',taskName,'/f'],{stdio:'ignore'});
@@ -129,10 +131,16 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     currentOffer='file';
     const sendStarted=Date.now();
     transfer.offer([file]);
+    if (explorerMode) {
+      await waitFor(()=>fs.existsSync(path.join(work,'explorer-ready')),'Explorer window');
+      const tx=new iron.InputTransaction(), key=iron.DeviceEvent;
+      for(const event of [key.keyPressed(0x1d),key.keyPressed(0x2f),key.keyReleased(0x2f),key.keyReleased(0x1d)]) tx.addEvent(event);
+      session.applyInputs(tx);
+    }
     await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer',120000);
     assert.ok(reads>0,'Windows did not request local file contents via CLIPRDR');
     assert.deepEqual(fs.readFileSync(path.join(work,'received.bin')),localBytes,'remote paste differs from local file');
-    console.log(`Verified client-to-Windows OLE file stream: ${localBytes.length} bytes, ${reads} reads, ${Date.now()-sendStarted} ms`);
+    console.log(`Verified client-to-Windows ${explorerMode?'Explorer paste':'OLE file stream'}: ${localBytes.length} bytes, ${reads} reads, ${Date.now()-sendStarted} ms`);
     await waitFor(()=>remoteOffer?.files.some(file=>file.name==='remote.bin'),'remote file descriptor');
     currentOffer=null;
     const index=remoteOffer.files.findIndex(file=>file.name==='remote.bin');

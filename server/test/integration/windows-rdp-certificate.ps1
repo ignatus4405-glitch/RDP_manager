@@ -42,12 +42,13 @@ try {
     if ($env:RDP_CLIPBOARD_WINDOWS_TEST -eq '1') {
       foreach ($fileSize in @('2', '16')) {
         $env:RDP_CLIPBOARD_TEST_SIZE_MIB = $fileSize
+        if ($env:RDP_CLIPBOARD_EXPLORER_EXPERIMENT -eq '1' -and $fileSize -eq '2') { $env:RDP_CLIPBOARD_TEST_EXPLORER = '1' } else { Remove-Item Env:RDP_CLIPBOARD_TEST_EXPLORER -ErrorAction SilentlyContinue }
         Write-Host "Testing file streams of $fileSize MiB at WebSocket limit $limit MiB"
         $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
         $code = $LASTEXITCODE
         $output | ForEach-Object {
           Write-Host $_
-          if ($_ -match '^# Verified (client-to-Windows OLE file stream|Windows-to-client file stream):') {
+          if ($_ -match '^# Verified (client-to-Windows (OLE file stream|Explorer paste)|Windows-to-client file stream):') {
             $summary = $_.ToString() -replace '^#\s*', ''
             Write-Host "::notice::WS limit $limit MiB; $summary"
           }
@@ -61,7 +62,7 @@ try {
     }
   }
 } finally {
-  Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST,Env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB,Env:RDP_CLIPBOARD_TEST_SIZE_MIB -ErrorAction SilentlyContinue
+  Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST,Env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB,Env:RDP_CLIPBOARD_TEST_SIZE_MIB,Env:RDP_CLIPBOARD_TEST_EXPLORER -ErrorAction SilentlyContinue
   Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
   Set-ItemProperty -Path $path -Name fDenyTSConnections -Value $prior
   if (-not $wasRunning) { Stop-Service TermService -Force -ErrorAction SilentlyContinue }

@@ -1,6 +1,7 @@
 # Executed inside the disposable CI RDP user's desktop, never on production hosts.
 param([Parameter(Mandatory=$true)][string]$WorkDir)
 $ErrorActionPreference = 'Stop'
+$explorerWindow = $null
 try {
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -Path (Join-Path $WorkDir 'reader.cs')
@@ -31,10 +32,60 @@ try {
       $formats = [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','
       $diagnostic = "session=$sessionId; rdpclip=$($clips -join ','); formats=$formats; fileCount=$($files.Count)"
       if ($formats -match 'FileGroupDescriptorW') {
-        [RdpClipboardTestReader]::CopyFirstFile((Join-Path $WorkDir 'received.bin'))
-        $copied = $true
+        if (Test-Path -LiteralPath (Join-Path $WorkDir 'explorer-mode')) {
+          Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RdpTestForeground {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
+          $pasteDir = Join-Path $WorkDir 'paste'
+          [IO.Directory]::CreateDirectory($pasteDir) | Out-Null
+          Start-Process explorer.exe -ArgumentList ('"{0}"' -f $pasteDir) | Out-Null
+          $shell = New-Object -ComObject Shell.Application
+          $windowDeadline = [DateTime]::UtcNow.AddSeconds(30)
+          while ([DateTime]::UtcNow -lt $windowDeadline -and -not $explorerWindow) {
+            foreach ($window in @($shell.Windows())) {
+              try { if ($window.Document.Folder.Self.Path -eq $pasteDir) { $explorerWindow = $window; break } } catch {}
+            }
+            if (-not $explorerWindow) { Start-Sleep -Milliseconds 200 }
+          }
+          if (-not $explorerWindow) { throw 'Explorer did not open the destination folder' }
+          $hwnd = [IntPtr]::new([long]$explorerWindow.HWND)
+          [void][RdpTestForeground]::SetForegroundWindow($hwnd)
+          Start-Sleep -Milliseconds 500
+          if ([RdpTestForeground]::GetForegroundWindow() -ne $hwnd) { throw 'Explorer did not receive foreground focus' }
+          Set-Content -LiteralPath (Join-Path $WorkDir 'explorer-ready') -Value 'ready'
+          $target = Join-Path $pasteDir 'offer.bin'
+          $sizeMiB = [int](Get-Content -LiteralPath (Join-Path $WorkDir 'size.txt') -Raw)
+          $expectedSize = $sizeMiB * 1024 * 1024 + 19
+          $pasteDeadline = [DateTime]::UtcNow.AddSeconds(90)
+          while ([DateTime]::UtcNow -lt $pasteDeadline -and -not $copied) {
+            try {
+              $source = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+              try {
+                if ($source.Length -eq $expectedSize) {
+                  $dest = [IO.File]::Open((Join-Path $WorkDir 'received.bin'), [IO.FileMode]::Create)
+                  try { $source.CopyTo($dest) } finally { $dest.Dispose() }
+                  $copied = $true
+                }
+              } finally { $source.Dispose() }
+            } catch {}
+            if (-not $copied) { Start-Sleep -Milliseconds 200 }
+          }
+          if (-not $copied) { throw 'Explorer did not complete the clipboard paste' }
+        } else {
+          [RdpClipboardTestReader]::CopyFirstFile((Join-Path $WorkDir 'received.bin'))
+          $copied = $true
+        }
       }
-    } catch { $diagnostic = $_.Exception.Message; Start-Sleep -Milliseconds 200 }
+    } catch {
+      $diagnostic = $_.Exception.Message
+      if (Test-Path -LiteralPath (Join-Path $WorkDir 'explorer-mode')) { throw }
+      Start-Sleep -Milliseconds 200
+    }
     if (-not $copied) { Start-Sleep -Milliseconds 200 }
   }
   if (-not $copied) { throw "Timed out waiting for or copying redirected clipboard file: $diagnostic" }
@@ -55,4 +106,6 @@ try {
 } catch {
   [IO.File]::WriteAllText((Join-Path $WorkDir 'error.txt'), $_.ToString())
   exit 1
+} finally {
+  if ($explorerWindow) { try { $explorerWindow.Quit() } catch {} }
 }
