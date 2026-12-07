@@ -170,6 +170,8 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       const nativeStarted=Date.now();
       const clipboardToken=await bridge.publish(offer.files);
       bridge.activate(clipboardToken);
+      await new Promise(resolve=>setTimeout(resolve,200));
+      assert.equal(nativeReads,0,'Native clipboard eagerly fetched file data before paste');
       const output=path.join(work,'native-local.bin');
       assert.ok(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,'native clipboard consumer is required');
       const consumer=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,[output],{windowsHide:true,stdio:['ignore','pipe','pipe']});
