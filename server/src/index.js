@@ -8,6 +8,7 @@
  *   RDP_MANAGER_ADMIN_PASSWORD — опциональный пароль admin для автоматизированного первого запуска
  *   RDP_MANAGER_TLS_CERT / RDP_MANAGER_TLS_KEY — PEM-сертификат и закрытый ключ для HTTPS/WSS
  *   RDP_MANAGER_RDP_ORIGINS — дополнительные разрешённые веб-Origin для выдачи RDP-тикетов
+ *   RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB — максимальный размер сообщения RDP WebSocket в МиБ (1–100)
  *   RDP_MANAGER_MAX_RDP_SESSIONS — максимальное число RDP WebSocket-сессий на пользователя (по умолчанию 20)
  *   RDP_MANAGER_API_RATE_LIMIT — число HTTP API-запросов на IP за минуту (по умолчанию 300)
  */
