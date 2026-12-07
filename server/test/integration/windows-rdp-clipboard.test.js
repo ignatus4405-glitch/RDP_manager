@@ -154,25 +154,22 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       });
       assert.equal(copyExit,0,`Local Explorer copy failed: ${copyError}`);
       assert.ok(process.env.RDP_CLIPBOARD_ELECTRON_PATH,'Electron binary required for real clipboard source');
+      const secret=crypto.randomBytes(24).toString('hex'), readyFile=path.join(work,'electron-ready');
       const host=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_ELECTRON_PATH,[path.join(__dirname,'windows-rdp-clipboard-source-host.js')],{
-        windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,RDP_CLIPBOARD_ELECTRON_DATA:path.join(work,'electron-profile')}
+        windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,RDP_CLIPBOARD_ELECTRON_DATA:path.join(work,'electron-profile'),RDP_CLIPBOARD_SOURCE_SECRET:secret,RDP_CLIPBOARD_SOURCE_READY:readyFile}
       });
       t.after(()=>host.kill());
-      let hostError='';host.stderr.on('data',data=>{hostError=(hostError+data.toString()).slice(-4096);});
-      const pending=new Map();let requestId=0, hostStopped=false;
-      require('node:readline').createInterface({input:host.stdout}).on('line',line=>{
-        if(!line.startsWith('RDP_SOURCE '))return;
-        const message=JSON.parse(line.slice(11)), current=pending.get(message.id);
-        if(!current)return;pending.delete(message.id);clearTimeout(current.timer);
-        if(message.error)current.reject(new Error(message.error));else current.resolve(message.value);
-      });
-      const failHost=error=>{hostStopped=true;for(const current of pending.values()){clearTimeout(current.timer);current.reject(error);}pending.clear();};
-      host.stdin.on('error',failHost);host.on('error',failHost);host.on('exit',code=>failHost(new Error(`Electron clipboard source exited ${code}: ${hostError}`)));
-      const request=(action,values={})=>new Promise((resolve,reject)=>{
-        if(hostStopped)return reject(new Error(`Electron clipboard source unavailable: ${hostError}`));
-        const id=++requestId,timer=setTimeout(()=>{pending.delete(id);reject(new Error('Electron clipboard source timed out'));},30000);
-        pending.set(id,{resolve,reject,timer});host.stdin.write(JSON.stringify({id,action,...values})+'\n');
-      });
+      let hostError='', hostStopped=false;host.stderr.on('data',data=>{hostError=(hostError+data.toString()).slice(-4096);});
+      host.on('error',error=>{hostStopped=true;hostError=error.message;});host.on('exit',code=>{hostStopped=true;hostError=`exit ${code}: ${hostError}`;});
+      await waitFor(()=>{
+        if(hostStopped)throw new Error(`Electron clipboard source exited: ${hostError}`);
+        return fs.existsSync(readyFile);
+      },'Electron clipboard source',30000);
+      const port=Number(fs.readFileSync(readyFile,'utf8'));assert.ok(Number.isInteger(port) && port>0 && port<=65535);
+      const request=async (action,values={})=>{
+        const response=await fetch(`http://127.0.0.1:${port}/${action}`,{method:'POST',headers:{authorization:`Bearer ${secret}`,'content-type':'application/json'},body:JSON.stringify(values),signal:AbortSignal.timeout(30000)});
+        const result=await response.json();if(!response.ok)throw new Error(result.error || 'Electron clipboard source failed');return result.value;
+      };
       const snapshot=await request('inspect');
       assert.ok(snapshot?.files?.some(entry=>entry.name==='nested.bin' && entry.path==='local-folder\\sub'));
       assert.ok(snapshot.files.some(entry=>entry.name==='empty' && entry.isDirectory));
