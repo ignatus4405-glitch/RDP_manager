@@ -44,13 +44,16 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
   await iron.default({module_or_path:fs.readFileSync(path.join(path.dirname(require.resolve('ironrdp-wasm')),'rdp_client_bg.wasm'))});
   const ticket=(await (await post('/rdp/ticket',{connection_id:id})).json()).ticket;
   const canvas={width:1024,height:768,getContext(){return new CanvasRenderingContext2D();}};
-  let session, clipboardReady=false, remoteOffer;
+  let session, clipboardReady=false, remoteOffer, remoteText;
   const {createRdpFileTransfer}=require('../../../client/renderer/rdp-file-transfer');
   const transfer=createRdpFileTransfer({getSession:()=>session,Extension:iron.Extension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{remoteOffer=offer;},clear:async()=>{remoteOffer=null;}}});
   const b=new iron.SessionBuilder();
   transfer.setup(b);
   b.forceClipboardUpdateCallback(()=>{clipboardReady=true;});
-  b.remoteClipboardChangedCallback(()=>{});
+  b.remoteClipboardChangedCallback(data=>{
+    if (!data || data.isEmpty()) return;
+    for (const item of data.items()) if (item.mimeType()==='text/plain') remoteText=item.value();
+  });
   b.username(process.env.RDP_S06_USERNAME);b.password(process.env.RDP_S06_PASSWORD);
   b.destination('127.0.0.1:3389');b.authToken('none');b.proxyAddress(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
   b.desktopSize(new iron.DesktopSize(1024,768));b.renderCanvas(canvas);b.setCursorStyleCallbackContext(canvas);b.setCursorStyleCallback(()=>{});
@@ -94,6 +97,10 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
       throw new Error('Timed out waiting for '+label);
     };
     await waitFor(()=>fs.existsSync(path.join(work,'ready')),'remote worker');
+    await waitFor(()=>remoteText==='rdp-ci-remote-text','remote clipboard text',35000);
+    const text=new iron.ClipboardData();text.addText('text/plain','rdp-ci-local-text');
+    await session.onClipboardPaste(text);
+    await waitFor(()=>fs.existsSync(path.join(work,'text-received')),'local clipboard text',35000);
     // File size exceeds even the configured 1 MiB WS message limit.
     const filename=path.join(dir,'offer.bin');const localBytes=crypto.randomBytes(2*1024*1024+19);fs.writeFileSync(filename,localBytes);
     let reads=0;

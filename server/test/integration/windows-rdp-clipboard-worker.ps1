@@ -7,7 +7,16 @@ try {
   $clips = @(Get-Process rdpclip -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
   if ($sessionId -notin $clips) { Start-Process 'rdpclip.exe' | Out-Null; Start-Sleep -Seconds 2 }
   $clips = @(Get-Process rdpclip -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
-  Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value "session=$sessionId; rdpclip=$($clips -join ',')"
+  $sessions = (& query.exe session | Out-String).Trim()
+  Set-Content -LiteralPath (Join-Path $WorkDir 'ready') -Value "session=$sessionId; rdpclip=$($clips -join ','); sessions=$sessions"
+  [System.Windows.Forms.Clipboard]::SetText('rdp-ci-remote-text')
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    try { if ([System.Windows.Forms.Clipboard]::GetText() -eq 'rdp-ci-local-text') { break } } catch {}
+    Start-Sleep -Milliseconds 200
+  }
+  if ([System.Windows.Forms.Clipboard]::GetText() -ne 'rdp-ci-local-text') { throw "Timed out waiting for local clipboard text; session=$sessionId; rdpclip=$($clips -join ','); sessions=$sessions" }
+  Set-Content -LiteralPath (Join-Path $WorkDir 'text-received') -Value 'ok'
   $deadline = [DateTime]::UtcNow.AddSeconds(40)
   $copied = $false
   $diagnostic = 'not checked'
