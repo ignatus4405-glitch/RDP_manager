@@ -45,6 +45,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
   const ticket=(await (await post('/rdp/ticket',{connection_id:id})).json()).ticket;
   const canvas={width:1024,height:768,getContext(){return new CanvasRenderingContext2D();}};
   let session, clipboardReady=false, remoteOffer, remoteText, remoteClipboardEvents=0, forceEvents=0, currentOffer=null;
+  let sourceHostCleanup=async()=>{};
   const {createRdpFileTransfer}=require('../../../client/renderer/rdp-file-transfer');
   const transfer=createRdpFileTransfer({getSession:()=>session,Extension:iron.Extension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{remoteOffer=offer;},clear:async()=>{remoteOffer=null;}}});
   const b=new iron.SessionBuilder();
@@ -156,16 +157,28 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       assert.ok(process.env.RDP_CLIPBOARD_ELECTRON_PATH,'Electron binary required for real clipboard source');
       const secret=crypto.randomBytes(24).toString('hex'), readyFile=path.join(work,'electron-ready');
       const host=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_ELECTRON_PATH,[path.join(__dirname,'windows-rdp-clipboard-source-host.js')],{
-        windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,RDP_CLIPBOARD_ELECTRON_DATA:path.join(work,'electron-profile'),RDP_CLIPBOARD_SOURCE_SECRET:secret,RDP_CLIPBOARD_SOURCE_READY:readyFile}
+        windowsHide:true,stdio:'ignore',env:{...process.env,RDP_CLIPBOARD_ELECTRON_DATA:path.join(work,'electron-profile'),RDP_CLIPBOARD_SOURCE_SECRET:secret,RDP_CLIPBOARD_SOURCE_READY:readyFile}
       });
-      t.after(()=>host.kill());
-      let hostError='', hostStopped=false;host.stderr.on('data',data=>{hostError=(hostError+data.toString()).slice(-4096);});
-      host.on('error',error=>{hostStopped=true;hostError=error.message;});host.on('exit',code=>{hostStopped=true;hostError=`exit ${code}: ${hostError}`;});
+      let hostError='', hostStopped=false, controlPort;
+      const hostExited=new Promise(resolve=>{
+        host.on('error',error=>{hostStopped=true;hostError=error.message;resolve();});
+        host.on('exit',code=>{hostStopped=true;hostError=`exit ${code}`;resolve();});
+      });
+      sourceHostCleanup=async()=>{
+        if (!hostStopped && controlPort) {
+          try { await fetch(`http://127.0.0.1:${controlPort}/shutdown`,{method:'POST',headers:{authorization:`Bearer ${secret}`},signal:AbortSignal.timeout(3000)}); } catch {}
+        }
+        if (!hostStopped) await Promise.race([hostExited,new Promise(resolve=>setTimeout(resolve,3000))]);
+        if (!hostStopped && host.pid) {
+          require('node:child_process').spawnSync('taskkill.exe',['/pid',String(host.pid),'/t','/f'],{stdio:'ignore',timeout:5000});
+          await Promise.race([hostExited,new Promise(resolve=>setTimeout(resolve,3000))]);
+        }
+      };
       await waitFor(()=>{
         if(hostStopped)throw new Error(`Electron clipboard source exited: ${hostError}`);
         return fs.existsSync(readyFile);
       },'Electron clipboard source',30000);
-      const port=Number(fs.readFileSync(readyFile,'utf8'));assert.ok(Number.isInteger(port) && port>0 && port<=65535);
+      const port=Number(fs.readFileSync(readyFile,'utf8'));assert.ok(Number.isInteger(port) && port>0 && port<=65535);controlPort=port;
       const request=async (action,values={})=>{
         const response=await fetch(`http://127.0.0.1:${port}/${action}`,{method:'POST',headers:{authorization:`Bearer ${secret}`,'content-type':'application/json'},body:JSON.stringify(values),signal:AbortSignal.timeout(30000)});
         const result=await response.json();if(!response.ok)throw new Error(result.error || 'Electron clipboard source failed');return result.value;
@@ -286,6 +299,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     fs.writeFileSync(path.join(work,'done'),'done');
     assert.ifError(runError);assert.equal(stopped,false,'RDP session ended during file transfer');
   } finally {
+    await sourceHostCleanup();
     transfer.reset();session.shutdown();
     await Promise.race([running,new Promise((_,reject)=>setTimeout(()=>reject(new Error('RDP shutdown timed out')),5000))]);
   }

@@ -19,6 +19,11 @@ app.whenReady().then(() => {
     req.setEncoding('utf8');
     req.on('data', chunk => { body += chunk; if (body.length > 8192) req.destroy(); });
     req.on('end', async () => {
+      if (req.url === '/shutdown') {
+        res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({value:true}));
+        setTimeout(() => { server.closeAllConnections(); server.close(); window.destroy(); app.exit(0); }, 100);
+        return;
+      }
       try {
         const input = JSON.parse(body);
         const value = req.url === '/inspect' ? await source.inspect() : req.url === '/read' ?
