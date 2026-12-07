@@ -153,6 +153,41 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     }
     assert.deepEqual(Buffer.concat(chunks),expected,'remote file content received via CLIPRDR differs');
     console.log(`Verified Windows-to-client file stream: ${expected.length} bytes, ${chunks.length} chunks, ${Date.now()-receiveStarted} ms`);
+    if (process.env.RDP_CLIPBOARD_NATIVE_HOST) {
+      // Exercise the same native Windows virtual clipboard bridge as the app.
+      // The consumer is in the CI user's local desktop, not the RDP desktop.
+      const {createWindowsVirtualClipboard}=require('../../../client/windows-virtual-clipboard');
+      let nativeReads=0, nativeError;
+      const offer=remoteOffer;
+      const bridge=createWindowsVirtualClipboard({executable:process.env.RDP_CLIPBOARD_NATIVE_HOST,sendRequest:request=>{
+        nativeReads++;
+        offer.read(request.index,request.position,request.size).then(
+          bytes=>bridge.respond({token:request.token,requestId:request.requestId,bytes}),
+          error=>{nativeError=error;bridge.respond({token:request.token,requestId:request.requestId,error:true});}
+        );
+      }});
+      t.after(()=>bridge.clear());
+      const nativeStarted=Date.now();
+      const clipboardToken=await bridge.publish(offer.files);
+      bridge.activate(clipboardToken);
+      const output=path.join(work,'native-local.bin');
+      const consumer=require('node:child_process').spawn('powershell.exe',[
+        '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
+        path.join(__dirname,'windows-rdp-clipboard-consumer.ps1'),'-Reader',path.join(work,'reader.cs'),'-OutputPath',output
+      ],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+      t.after(()=>consumer.kill());
+      let stderr='';consumer.stderr.on('data',data=>{stderr=(stderr+data.toString()).slice(-4096);});
+      const exit=await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{consumer.kill();reject(new Error('Local native OLE consumer timed out'));},120000);
+        consumer.once('error',error=>{clearTimeout(timer);reject(error);});
+        consumer.once('exit',code=>{clearTimeout(timer);resolve(code);});
+      });
+      assert.ifError(nativeError);assert.equal(exit,0,`Local native clipboard consumer failed: ${stderr}`);
+      assert.ok(nativeReads>0,'Native clipboard did not request remote bytes');
+      assert.deepEqual(fs.readFileSync(output),expected,'native clipboard stream differs from remote file');
+      bridge.clear(clipboardToken);
+      console.log(`Verified Windows-to-client native OLE clipboard: ${expected.length} bytes, ${nativeReads} reads, ${Date.now()-nativeStarted} ms`);
+    }
     fs.writeFileSync(path.join(work,'done'),'done');
     assert.ifError(runError);assert.equal(stopped,false,'RDP session ended during file transfer');
   } finally {

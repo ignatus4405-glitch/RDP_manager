@@ -72,19 +72,6 @@ jobs:
             exit $code
           }
 
-      - name: Проверка сертификата на настоящем Windows RDP
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
-          $env:RDP_CLIPBOARD_EXPLORER_EXPERIMENT = '1'
-          try { ./server/test/integration/windows-rdp-certificate.ps1 }
-          catch {
-            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Host "::error::$message"
-            throw
-          }
-
       - name: Проверка нативного OLE-компонента
         if: runner.os == 'Windows'
         shell: pwsh
@@ -98,6 +85,20 @@ jobs:
           if ($code -ne 0) {
             $output | Select-Object -Last 15 | ForEach-Object { Write-Host "::error::$($_.ToString().Replace('%', '%25').Replace(':', '%3A'))" }
             exit $code
+          }
+
+      - name: Проверка сертификата на настоящем Windows RDP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
+          $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
+          $env:RDP_CLIPBOARD_NATIVE_HOST = (Resolve-Path 'client/build/rdp-virtual-clipboard.exe').Path
+          try { ./server/test/integration/windows-rdp-certificate.ps1 }
+          catch {
+            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$message"
+            throw
           }
 
       - name: Подготовка Windows-службы и объединённого установщика
