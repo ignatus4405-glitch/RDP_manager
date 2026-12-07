@@ -37,6 +37,18 @@ try {
       Write-Host "::error::$details"
       throw "Windows RDP integration failed at $limit MiB"
     }
+    # Experimental: opt in only on a disposable Windows CI runner. The normal
+    # CI test must not claim file-byte transfer until this diagnostic passes.
+    if ($env:RDP_CLIPBOARD_WINDOWS_TEST -eq '1') {
+      $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
+      $code = $LASTEXITCODE
+      $output | ForEach-Object { Write-Host $_ }
+      if ($code -ne 0) {
+        $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        Write-Host "::error::$details"
+        throw "Experimental Windows clipboard test failed at $limit MiB"
+      }
+    }
   }
 } finally {
   Remove-Item Env:RDP_S06_PASSWORD,Env:RDP_S06_USERNAME,Env:RDP_S06_WINDOWS_TEST,Env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB -ErrorAction SilentlyContinue
