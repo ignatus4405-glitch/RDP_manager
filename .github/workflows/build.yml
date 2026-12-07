@@ -76,7 +76,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
           try { ./server/test/integration/windows-rdp-certificate.ps1 }
           catch {
             $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')

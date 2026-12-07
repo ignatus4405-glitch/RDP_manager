@@ -44,13 +44,14 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
   await iron.default({module_or_path:fs.readFileSync(path.join(path.dirname(require.resolve('ironrdp-wasm')),'rdp_client_bg.wasm'))});
   const ticket=(await (await post('/rdp/ticket',{connection_id:id})).json()).ticket;
   const canvas={width:1024,height:768,getContext(){return new CanvasRenderingContext2D();}};
-  let session, clipboardReady=false, remoteOffer, remoteText;
+  let session, clipboardReady=false, remoteOffer, remoteText, remoteClipboardEvents=0;
   const {createRdpFileTransfer}=require('../../../client/renderer/rdp-file-transfer');
   const transfer=createRdpFileTransfer({getSession:()=>session,Extension:iron.Extension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{remoteOffer=offer;},clear:async()=>{remoteOffer=null;}}});
   const b=new iron.SessionBuilder();
   transfer.setup(b);
   b.forceClipboardUpdateCallback(()=>{clipboardReady=true;});
   b.remoteClipboardChangedCallback(data=>{
+    remoteClipboardEvents++;
     if (!data || data.isEmpty()) return;
     for (const item of data.items()) if (item.mimeType()==='text/plain') remoteText=item.value();
   });
@@ -88,7 +89,7 @@ test('experimental bidirectional Windows RDP clipboard file streams', {timeout:1
       const deadline=Date.now()+timeout;
       while(Date.now()<deadline){
         const errorFile=path.join(work,'error.txt');
-        if(fs.existsSync(errorFile)) throw new Error('Remote clipboard worker: '+fs.readFileSync(errorFile,'utf8'));
+        if(fs.existsSync(errorFile)) throw new Error('Remote clipboard worker: '+fs.readFileSync(errorFile,'utf8')+`; client clipboard callbacks=${remoteClipboardEvents}; matching remote text=${remoteText==='rdp-ci-remote-text'}`);
         if(runError) throw runError;
         if(stopped) throw new Error('RDP session ended while waiting for '+label);
         if(await condition()) return;
