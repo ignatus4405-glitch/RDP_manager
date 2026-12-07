@@ -45,7 +45,7 @@ try {
         if ($scenario -eq 'folder') { $fileSize = '2'; $env:RDP_CLIPBOARD_TEST_FOLDER = '1' } else { $fileSize = $scenario; Remove-Item Env:RDP_CLIPBOARD_TEST_FOLDER -ErrorAction SilentlyContinue }
         $env:RDP_CLIPBOARD_TEST_SIZE_MIB = $fileSize
         if ($env:RDP_CLIPBOARD_EXPLORER_TEST -eq '1' -and $fileSize -eq '2') { $env:RDP_CLIPBOARD_TEST_EXPLORER = '1' } else { Remove-Item Env:RDP_CLIPBOARD_TEST_EXPLORER -ErrorAction SilentlyContinue }
-        Write-Host "Testing file streams of $fileSize MiB at WebSocket limit $limit MiB"
+        Write-Host "Testing $scenario clipboard scenario with $fileSize MiB files at WebSocket limit $limit MiB"
         $output = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
         $code = $LASTEXITCODE
         $output | ForEach-Object { Write-Host $_ }
@@ -54,7 +54,7 @@ try {
         if ($code -ne 0) {
           $details = (($output | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
           Write-Host "::error::$details"
-          throw "Windows clipboard test failed for $fileSize MiB files at $limit MiB message limit"
+          throw "Windows clipboard test ($scenario) failed for $fileSize MiB files at $limit MiB message limit"
         }
       }
     }

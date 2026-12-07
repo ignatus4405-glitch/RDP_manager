@@ -88,7 +88,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     fs.writeFileSync(path.join(work,'size.txt'),String(sizeMiB));
     const explorerMode=process.env.RDP_CLIPBOARD_TEST_EXPLORER==='1';
     const folderMode=process.env.RDP_CLIPBOARD_TEST_FOLDER==='1';
-    if (folderMode && !explorerMode) throw new Error('Folder test requires remote Explorer');
+    if (folderMode && (!explorerMode || !process.env.RDP_CLIPBOARD_NATIVE_HOST || process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST !== '1')) throw new Error('Folder test requires both Explorer endpoints and native clipboard host');
     if (explorerMode) fs.writeFileSync(path.join(work,'explorer-mode'),'1');
     if (folderMode) fs.writeFileSync(path.join(work,'folder-mode'),'1');
     t.after(()=>{
@@ -187,37 +187,37 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       await new Promise(resolve=>setTimeout(resolve,200));
       assert.equal(nativeReads,0,'Native clipboard eagerly fetched file data before paste');
       if (!folderMode) {
-      const output=path.join(work,'native-local.bin');
-      assert.ok(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,'native clipboard consumer is required');
-      const consumer=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,[output],{windowsHide:true,stdio:['ignore','pipe','pipe']});
-      t.after(()=>consumer.kill());
-      let stderr='';consumer.stderr.on('data',data=>{stderr=(stderr+data.toString()).slice(-4096);});
-      const exit=await new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>{consumer.kill();reject(new Error('Local native OLE consumer timed out'));},120000);
-        consumer.once('error',error=>{clearTimeout(timer);reject(error);});
-        consumer.once('exit',code=>{clearTimeout(timer);resolve(code);});
-      });
-      assert.ifError(nativeError);assert.equal(exit,0,`Local native clipboard consumer failed: ${stderr}; bridge active=${bridge.isActive()}; descriptors=${JSON.stringify(offer.files.map(file=>({name:file.name,size:file.size,isDirectory:file.isDirectory})))}`);
-      assert.ok(nativeReads>0,'Native clipboard did not request remote bytes');
-      assert.deepEqual(fs.readFileSync(output),expected,'native clipboard stream differs from remote file');
-      if (process.env.RDP_CLIPBOARD_MANAGED_TEST === '1') {
-        const managedStarted=Date.now();
-        const managedOutput=path.join(work,'managed-local.bin');
-        const managed=require('node:child_process').spawn('powershell.exe',[
-          '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
-          path.join(__dirname,'windows-rdp-clipboard-managed-consumer.ps1'),'-Reader',path.join(work,'reader.cs'),'-OutputPath',managedOutput
-        ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
-        t.after(()=>managed.kill());
-        let managedStderr='';managed.stderr.on('data',data=>{managedStderr=(managedStderr+data.toString()).slice(-4096);});
-        const managedExit=await new Promise((resolve,reject)=>{
-          const timer=setTimeout(()=>{managed.kill();reject(new Error('Managed OLE consumer timed out'));},120000);
-          managed.once('error',error=>{clearTimeout(timer);reject(error);});
-          managed.once('exit',code=>{clearTimeout(timer);resolve(code);});
+        const output=path.join(work,'native-local.bin');
+        assert.ok(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,'native clipboard consumer is required');
+        const consumer=require('node:child_process').spawn(process.env.RDP_CLIPBOARD_NATIVE_CONSUMER,[output],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+        t.after(()=>consumer.kill());
+        let stderr='';consumer.stderr.on('data',data=>{stderr=(stderr+data.toString()).slice(-4096);});
+        const exit=await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{consumer.kill();reject(new Error('Local native OLE consumer timed out'));},120000);
+          consumer.once('error',error=>{clearTimeout(timer);reject(error);});
+          consumer.once('exit',code=>{clearTimeout(timer);resolve(code);});
         });
-        assert.equal(managedExit,0,`Managed OLE consumer failed: ${managedStderr}`);
-        assert.deepEqual(fs.readFileSync(managedOutput),expected,'managed clipboard stream differs from remote file');
-        console.log(`Verified Windows-to-client managed OLE clipboard: ${expected.length} bytes, ${Date.now()-managedStarted} ms`);
-      }
+        assert.ifError(nativeError);assert.equal(exit,0,`Local native clipboard consumer failed: ${stderr}; bridge active=${bridge.isActive()}; descriptors=${JSON.stringify(offer.files.map(file=>({name:file.name,size:file.size,isDirectory:file.isDirectory})))}`);
+        assert.ok(nativeReads>0,'Native clipboard did not request remote bytes');
+        assert.deepEqual(fs.readFileSync(output),expected,'native clipboard stream differs from remote file');
+        if (process.env.RDP_CLIPBOARD_MANAGED_TEST === '1') {
+          const managedStarted=Date.now();
+          const managedOutput=path.join(work,'managed-local.bin');
+          const managed=require('node:child_process').spawn('powershell.exe',[
+            '-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',
+            path.join(__dirname,'windows-rdp-clipboard-managed-consumer.ps1'),'-Reader',path.join(work,'reader.cs'),'-OutputPath',managedOutput
+          ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
+          t.after(()=>managed.kill());
+          let managedStderr='';managed.stderr.on('data',data=>{managedStderr=(managedStderr+data.toString()).slice(-4096);});
+          const managedExit=await new Promise((resolve,reject)=>{
+            const timer=setTimeout(()=>{managed.kill();reject(new Error('Managed OLE consumer timed out'));},120000);
+            managed.once('error',error=>{clearTimeout(timer);reject(error);});
+            managed.once('exit',code=>{clearTimeout(timer);resolve(code);});
+          });
+          assert.equal(managedExit,0,`Managed OLE consumer failed: ${managedStderr}`);
+          assert.deepEqual(fs.readFileSync(managedOutput),expected,'managed clipboard stream differs from remote file');
+          console.log(`Verified Windows-to-client managed OLE clipboard: ${expected.length} bytes, ${Date.now()-managedStarted} ms`);
+        }
       }
       if (process.env.RDP_CLIPBOARD_LOCAL_EXPLORER_TEST === '1' && sizeMiB === 2) {
         const readsBefore=nativeReads, pasteStarted=Date.now();
