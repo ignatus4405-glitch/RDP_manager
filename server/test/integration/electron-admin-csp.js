@@ -34,9 +34,18 @@ app.whenReady().then(async () => {
   await waitFor(() => run(`!document.getElementById('resetDialog').open`), 'password reset');
   await run(`Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test')).querySelector('[data-action=toggle]').click()`);
   await waitFor(() => run(`Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test'))?.textContent.includes('Отключена')`), 'disable user');
+  await run(`Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test')).querySelector('[data-action=toggle]').click()`);
+  await waitFor(() => run(`Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test'))?.querySelector('[data-action=toggle]')?.dataset.disabled === '1'`), 'enable user');
+  await run(`window.confirm = () => true; Array.from(document.querySelectorAll('#usersTable tr')).find(row => row.textContent.includes('csp-test')).querySelector('[data-action=delete]').click()`);
+  await waitFor(() => run(`!Array.from(document.querySelectorAll('#usersTable tr')).some(row => row.textContent.includes('csp-test'))`), 'delete user');
+  await run(`document.getElementById('journalRefresh').click(); document.getElementById('connectionJournalFilter').requestSubmit()`);
+  await waitFor(() => run(`document.querySelectorAll('#journalContent tr').length > 0`), 'login journal');
+  await waitFor(() => run(`document.getElementById('connectionJournalStatus').textContent === 'Записей нет.'`), 'connection journal');
   // An injected inline script must be rejected by Chromium's actual CSP.
   await run(`window.cspMarker = 0; const injected = document.createElement('script'); injected.textContent = 'window.cspMarker=1'; document.body.appendChild(injected);`);
   assert.equal(await run('window.cspMarker'), 0);
-  console.log('Admin CSP: login, required password, user creation, reset and disable verified; inline script blocked');
+  await run(`const injectedButton = document.createElement('button'); injectedButton.setAttribute('onclick', 'window.cspMarker=2'); document.body.appendChild(injectedButton); injectedButton.click();`);
+  assert.equal(await run('window.cspMarker'), 0);
+  console.log('Admin CSP: login, required password, user creation, reset, disable, enable, deletion and journals verified; inline script and handler blocked');
   cleanup(0);
 }).catch(error => { console.error(error); cleanup(1); });
