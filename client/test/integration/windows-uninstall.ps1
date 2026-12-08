@@ -190,8 +190,24 @@ try {
   $env:RDP_INSTALL_DIR = $install
   $prepareOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'server\prepare-server-service.ps1') 2>&1
   if ($LASTEXITCODE -ne 0) { throw "Preflight service stop failed: $prepareOutput" }
-  # Remove only the server component through a real silent update first.
+  # Verify the installed Windows service actually serves the new panel assets
+  # and its CSP, not just a source-tree copy. Do not log in or modify the DB.
   Start-TestService
+  $script:phase = 'installed admin panel'
+  $panel = $null
+  for ($i = 0; $i -lt 30 -and -not $panel; $i++) {
+    try { $panel = Invoke-WebRequest -Uri 'http://127.0.0.1:8720/' -UseBasicParsing -TimeoutSec 2 }
+    catch { Start-Sleep -Seconds 1 }
+  }
+  if (-not $panel -or $panel.StatusCode -ne 200) { throw 'Installed service did not serve admin panel' }
+  if (($panel.Headers['Content-Security-Policy'] -join '') -notmatch "script-src 'self'") { throw 'Installed admin panel CSP missing' }
+  if ($panel.Content -notmatch '<script src="admin.js"></script>') { throw 'Installed admin panel did not reference admin.js' }
+  $asset = Invoke-WebRequest -Uri 'http://127.0.0.1:8720/admin.js' -UseBasicParsing -TimeoutSec 5
+  if ($asset.StatusCode -ne 200 -or $asset.Content -notmatch "usersTable") { throw 'Installed admin JavaScript unavailable' }
+  $installedAsset = Join-Path $install 'server\web\admin.js'
+  if ((Get-FileHash -Algorithm SHA256 $installedAsset).Hash -ne (Get-FileHash -Algorithm SHA256 'server/web/admin.js').Hash) { throw 'Installed admin JavaScript differs from source' }
+  Write-Host '::notice::Installed Windows service served admin panel with CSP and matching script'
+  # Remove only the server component through a real silent update first.
   $script:phase = 'remove server component'
   Write-Host '::notice::Windows uninstall phase: remove server component'
   Set-ItemProperty -Path $components -Name ServerInstalled -Value '0'
