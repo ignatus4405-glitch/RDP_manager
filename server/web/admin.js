@@ -88,7 +88,7 @@ async function refresh() {
         <td><strong>${esc(u.username)}</strong></td>
         <td>${esc(u.full_name || '—')}</td>
         <td><span class="badge ${u.role === 'admin' ? 'admin' : 'employee'}">${u.role === 'admin' ? 'Администратор' : 'Сотрудник'}</span></td>
-        <td>${u.disabled ? '<span class="badge off">Отключена</span>' : (u.must_change_password ? '<span class="muted">Пароль не сменён</span>' : '<span style="color:var(--green)">Активна</span>')}</td>
+        <td>${u.disabled ? '<span class="badge off">Отключена</span>' : (u.must_change_password ? '<span class="muted">Пароль не сменён</span>' : '<span class="user-active">Активна</span>')}</td>
         <td>
           <button class="ghost small" data-action="toggle" data-id="${Number.isSafeInteger(u.id) && u.id > 0 ? u.id : 0}" data-disabled="${u.disabled ? 0 : 1}">${u.disabled ? 'Включить' : 'Отключить'}</button>
           <button class="ghost small" data-action="reset" data-id="${Number.isSafeInteger(u.id) && u.id > 0 ? u.id : 0}" data-username="${esc(u.username)}">Сброс пароля</button>

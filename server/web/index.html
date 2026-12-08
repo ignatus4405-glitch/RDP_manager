@@ -4,74 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>RDP Manager Server — Панель администратора</title>
-<style>
-  :root {
-    --bg: #0d1117; --panel: #161b26; --panel2: #1c2333; --border: #2a3348;
-    --text: #e6e9f0; --muted: #8b94ab; --accent: #3b82f6; --accent2: #2563eb;
-    --green: #22c55e; --red: #ef4444; --yellow: #f59e0b;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
-  .wrap { max-width: 1060px; margin: 0 auto; padding: 28px 22px 60px; }
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
-  .logo { width: 46px; height: 46px; border-radius: 12px; background: linear-gradient(135deg, var(--accent), #7c3aed); display: flex; align-items: center; justify-content: center; font-size: 24px; }
-  h1 { font-size: 20px; font-weight: 650; letter-spacing: .2px; }
-  header p { color: var(--muted); font-size: 13px; margin-top: 2px; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 18px; }
-  .card h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; color: var(--text); }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-  .stat { background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-  .stat .n { font-size: 26px; font-weight: 700; }
-  .stat .l { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; }
-  input, select, textarea { width: 100%; background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 9px; padding: 10px 12px; font-size: 14px; outline: none; font-family: inherit; }
-  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
-  .row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; align-items: end; }
-  button { cursor: pointer; border: none; border-radius: 9px; padding: 10px 16px; font-size: 13.5px; font-weight: 600; color: #fff; background: var(--accent2); transition: background .15s, transform .05s; }
-  button:hover { background: var(--accent); }
-  button:active { transform: translateY(1px); }
-  button.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
-  button.ghost:hover { border-color: var(--accent); }
-  button.danger { background: transparent; border: 1px solid var(--red); color: #fca5a5; }
-  button.danger:hover { background: var(--red); color: #fff; }
-  button.small { padding: 6px 10px; font-size: 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-  td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-  tr:last-child td { border-bottom: none; }
-  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-  .badge.admin { background: #3b82f633; color: #93c5fd; border: 1px solid #3b82f655; }
-  .badge.employee { background: #22c55e22; color: #86efac; border: 1px solid #22c55e44; }
-  .badge.off { background: #ef444422; color: #fca5a5; border: 1px solid #ef444455; }
-  #loginView, #requiredPasswordView { max-width: 420px; margin: 8vh auto 0; }
-  .transport-status { max-width: 1060px; margin: 16px auto 0; padding: 12px 16px; border: 1px solid #64748b; border-radius: 8px; background: #1e293b; color: #e2e8f0; font-size: 13px; line-height: 1.5; }
-  .transport-status[data-kind="http"] { border-color: #fbbf24; background: #422006; color: #fef3c7; }
-  .transport-status[data-kind="https"] { border-color: #4ade80; background: #052e16; color: #dcfce7; }
-  @media (max-width: 1100px) { .transport-status { margin-left: 16px; margin-right: 16px; } }
-  .connection-journal-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 14px; align-items: end; margin: 0 0 14px; padding: 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
-  .connection-journal-filters label { display: grid; gap: 7px; margin: 0; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
-  .connection-journal-filters input, .connection-journal-filters select { width: 100%; min-width: 0; height: 40px; margin: 0; padding: 0 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); color: var(--text); font: inherit; font-weight: 400; color-scheme: dark; outline: none; user-select: text; }
-  .connection-journal-filters input::placeholder { color: var(--muted); }
-  .connection-journal-filters :is(input, select, button):focus-visible, .journal-more-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .connection-journal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .journal-search-button, .journal-clear-button, .journal-more-button { min-height: 40px; padding: 0 15px; border: 1px solid var(--border); border-radius: 9px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
-  .journal-search-button { background: var(--accent2); color: #fff; border-color: var(--accent2); }
-  .journal-search-button:hover { background: var(--accent); }
-  .journal-clear-button, .journal-more-button { background: transparent; color: var(--text); }
-  .journal-clear-button:hover, .journal-more-button:hover { border-color: var(--accent); }
-  .journal-more-button { margin-top: 12px; }
-
-  .journal-table { margin-top: 12px; max-height: 55vh; overflow: auto; }
-  .journal-table td { overflow-wrap: anywhere; }
-  .login-security-alert { white-space: pre-line; max-height: 250px; overflow-y: auto; }
-  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 20px; max-width: 420px; width: 90%; }
-  dialog::backdrop { background: #000a; }
-  #appView { display: none; }
-  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-  .toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--accent); padding: 10px 20px; border-radius: 10px; font-size: 13.5px; display: none; z-index: 50; max-width: 90vw; }
-  .muted { color: var(--muted); font-size: 12.5px; }
-  code { background: var(--panel2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; font-size: 12px; }
-</style>
+<link rel="stylesheet" href="admin.css">
 </head>
 <body>
 
@@ -79,22 +12,22 @@
 
 <!-- Экран входа -->
 <div id="loginView" class="card">
-  <div style="text-align:center;margin-bottom:16px">
-    <div class="logo" style="margin:0 auto 12px">🖥️</div>
+  <div class="login-heading">
+    <div class="logo login-logo">🖥️</div>
     <h1>RDP Manager Server</h1>
-    <p class="muted" style="margin-top:6px">Панель администрирования сервера</p>
+    <p class="muted login-subtitle">Панель администрирования сервера</p>
   </div>
   <label for="lUser">Логин</label>
   <input id="lUser" autocomplete="username" value="admin" />
   <label for="lPass">Пароль</label>
   <input id="lPass" type="password" autocomplete="current-password" placeholder="Пароль" />
-  <div style="margin-top:14px; display:flex; gap:10px; align-items:center">
-    <button id="btnLogin" style="flex:1">Войти</button>
+  <div class="login-actions">
+    <button id="btnLogin">Войти</button>
   </div>
-  <p class="muted" style="margin-top:12px">Войдите под существующей учётной записью или под администратором, созданным при первоначальной настройке.</p>
+  <p class="muted margin-top-12">Войдите под существующей учётной записью или под администратором, созданным при первоначальной настройке.</p>
 </div>
 
-<div id="requiredPasswordView" class="login card" style="display:none">
+<div id="requiredPasswordView" class="login card">
   <h1>Смена пароля</h1>
   <p class="muted">Перед продолжением необходимо сменить начальный или сброшенный пароль.</p>
   <form id="requiredPasswordForm">
@@ -110,7 +43,7 @@
 <!-- Приложение -->
 <div id="appView" class="wrap">
   <div class="topbar">
-    <header style="margin:0">
+    <header>
       <div class="logo">🖥️</div>
       <div>
         <h1>RDP Manager Server</h1>
@@ -120,7 +53,7 @@
     <button class="ghost" id="btnLogout">Выйти</button>
   </div>
 
-  <div id="loginSecurityAlert" class="transport-status login-security-alert" role="status" aria-live="polite" style="display:none"></div>
+  <div id="loginSecurityAlert" class="transport-status login-security-alert" role="status" aria-live="polite"></div>
   <div class="card">
     <h2>Состояние сервера</h2>
     <div class="stats">
@@ -129,14 +62,14 @@
       <div class="stat"><div class="n" id="stUsers">—</div><div class="l">Учётных записей</div></div>
       <div class="stat"><div class="n" id="stAdmins">—</div><div class="l">Администраторов</div></div>
     </div>
-    <p class="muted" style="margin-top:12px">Подключения и документация наполняются через десктоп-клиент RDP Manager (разделы «Подключения» и «Документация»). Здесь — управление учётными записями.</p>
+    <p class="muted margin-top-12">Подключения и документация наполняются через десктоп-клиент RDP Manager (разделы «Подключения» и «Документация»). Здесь — управление учётными записями.</p>
   </div>
 
   <div class="card">
     <h2>Журнал входов</h2>
     <p class="muted">До 10 000 записей за 30 дней. Видимый серверу IP может быть адресом прокси.</p>
     <button id="journalRefresh" class="ghost">Обновить</button>
-    <button id="journalMore" class="ghost" style="display:none">Показать ещё</button>
+    <button id="journalMore" class="ghost">Показать ещё</button>
     <p id="journalStatus" class="muted" role="status" aria-live="polite">Нажмите «Обновить».</p>
       <div class="table-wrap journal-table"><table class="table"><thead><tr><th scope="col">Время</th><th scope="col">Результат</th><th scope="col">Логин</th><th scope="col">IP</th></tr></thead><tbody id="journalContent"></tbody></table></div>
   </div>
@@ -163,15 +96,15 @@
       <div><label>Роль</label><select id="uRole"><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></div>
       <div><label>Пароль *</label><input id="uPass" type="password" placeholder="мин. 12 символов" aria-describedby="uPassHint" /><p id="uPassHint" class="muted" aria-live="polite"></p></div>
     </div>
-    <div style="margin-top:12px"><button id="btnCreateUser">Создать</button></div>
-    <p class="muted" style="margin-top:8px">Новый пользователь при первом входе обязан сменить пароль.</p>
+    <div class="margin-top-12"><button id="btnCreateUser">Создать</button></div>
+    <p class="muted margin-top-8">Новый пользователь при первом входе обязан сменить пароль.</p>
   </div>
 
   <div class="card">
     <h2>Учётные записи</h2>
-    <div style="overflow-x:auto">
+    <div class="table-overflow">
       <table>
-        <thead><tr><th>Логин</th><th>ФИО</th><th>Роль</th><th>Статус</th><th style="width:260px">Действия</th></tr></thead>
+        <thead><tr><th>Логин</th><th>ФИО</th><th>Роль</th><th>Статус</th><th class="user-actions-column">Действия</th></tr></thead>
         <tbody id="usersTable"></tbody>
       </table>
     </div>

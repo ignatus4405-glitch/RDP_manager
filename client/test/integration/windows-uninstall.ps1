@@ -204,6 +204,9 @@ try {
   if ($panel.Content -notmatch '<script src="admin.js"></script>') { throw 'Installed admin panel did not reference admin.js' }
   $asset = Invoke-WebRequest -Uri 'http://127.0.0.1:8720/admin.js' -UseBasicParsing -TimeoutSec 5
   if ($asset.StatusCode -ne 200 -or $asset.Content -notmatch "usersTable") { throw 'Installed admin JavaScript unavailable' }
+  $css = Invoke-WebRequest -Uri 'http://127.0.0.1:8720/admin.css' -UseBasicParsing -TimeoutSec 5
+  if ($css.StatusCode -ne 200 -or $css.Content -notmatch 'login-heading') { throw 'Installed admin stylesheet unavailable' }
+  if ((Get-FileHash -Algorithm SHA256 (Join-Path $install 'server\web\admin.css')).Hash -ne (Get-FileHash -Algorithm SHA256 'server/web/admin.css').Hash) { throw 'Installed admin stylesheet differs from source' }
   $installedAsset = Join-Path $install 'server\web\admin.js'
   if ((Get-FileHash -Algorithm SHA256 $installedAsset).Hash -ne (Get-FileHash -Algorithm SHA256 'server/web/admin.js').Hash) { throw 'Installed admin JavaScript differs from source' }
   Write-Host '::notice::Installed Windows service served admin panel with CSP and matching script'

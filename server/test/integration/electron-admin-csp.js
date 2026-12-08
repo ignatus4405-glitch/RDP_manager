@@ -21,6 +21,9 @@ app.whenReady().then(async () => {
   window = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
   await window.loadURL(base);
   const run = code => window.webContents.executeJavaScript(code);
+  assert.equal(await run(`getComputedStyle(document.getElementById('requiredPasswordView')).display`), 'none');
+  assert.equal(await run(`getComputedStyle(document.getElementById('appView')).display`), 'none');
+  assert.notEqual(await run(`getComputedStyle(document.getElementById('loginView')).display`), 'none');
   await run(`document.getElementById('lUser').value='admin'; document.getElementById('lPass').value='initial-admin-test-passphrase'; document.getElementById('btnLogin').click();`);
   await waitFor(() => run(`document.getElementById('requiredPasswordView').style.display === 'block'`), 'required password');
   await run(`document.getElementById('requiredCurrent').value='initial-admin-test-passphrase'; document.getElementById('requiredNew').value='updated-admin-test-passphrase'; document.getElementById('requiredConfirm').value='updated-admin-test-passphrase'; document.getElementById('requiredPasswordForm').requestSubmit();`);
@@ -46,6 +49,11 @@ app.whenReady().then(async () => {
   assert.equal(await run('window.cspMarker'), 0);
   await run(`const injectedButton = document.createElement('button'); injectedButton.setAttribute('onclick', 'window.cspMarker=2'); document.body.appendChild(injectedButton); injectedButton.click();`);
   assert.equal(await run('window.cspMarker'), 0);
-  console.log('Admin CSP: login, required password, user creation, reset, disable, enable, deletion and journals verified; inline script and handler blocked');
+  const background = await run(`getComputedStyle(document.body).backgroundColor`);
+  await run(`const injectedStyle = document.createElement('style'); injectedStyle.textContent = 'body { background-color: rgb(1, 2, 3) !important; }'; document.head.appendChild(injectedStyle);`);
+  assert.equal(await run(`getComputedStyle(document.body).backgroundColor`), background);
+  await run(`document.body.setAttribute('style', 'background-color: rgb(1, 2, 3) !important')`);
+  assert.equal(await run(`getComputedStyle(document.body).backgroundColor`), background);
+  console.log('Admin CSP: login, required password, user creation, reset, disable, enable, deletion and journals verified; inline script, handler and style blocked');
   cleanup(0);
 }).catch(error => { console.error(error); cleanup(1); });

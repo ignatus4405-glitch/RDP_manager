@@ -99,10 +99,16 @@ test('server smoke: health → login → CRUD → защита доступа', 
     assert.match(policy, /script-src 'self'/);
     assert.doesNotMatch(policy, /script-src[^;]*'unsafe-inline'/);
     assert.match(policy, /frame-ancestors 'none'/);
+    assert.match(policy, /style-src 'self'/);
+    assert.doesNotMatch(policy, /style-src[^;]*'unsafe-inline'/);
     const html = await panel.text();
     assert.match(html, /<script src="admin.js"><\/script>/);
-    assert.doesNotMatch(html, /<script\s*>|\sonclick\s*=/i);
+    assert.doesNotMatch(html, /<script\s*>|<style\s*>|\s(?:onclick|style)\s*=/i);
+    assert.match(html, /href="admin.css"/);
   }
+  const css = await get('/admin.css');
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get('content-type'), /text\/css/);
   const adminJs = await get('/admin.js');
   assert.equal(adminJs.status, 200);
   assert.match(adminJs.headers.get('content-type'), /javascript/);

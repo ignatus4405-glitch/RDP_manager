@@ -79,9 +79,8 @@ app.use('/api', api);
 
 // Встроенная серверная веб-панель (статус, пользователи)
 // This policy is limited to the admin document, not the source-only /app/ client.
-// Inline styling is still required by the existing panel; executable inline
-// scripts and handlers are forbidden. Proxy headers are not trusted.
-const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+// Inline scripts, handlers and styles are forbidden. Proxy headers are not trusted.
+const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 app.use(express.static(WEB_DIR, { setHeaders(res, filePath) {
   if (path.extname(filePath).toLowerCase() === '.html') res.setHeader('Content-Security-Policy', ADMIN_CSP);
 } }));
