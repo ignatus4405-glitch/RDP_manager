@@ -3,8 +3,12 @@
 const { app, BrowserWindow } = require('electron');
 const { spawn } = require('node:child_process');
 const { createServer } = require('node:net');
+const https = require('node:https');
+const { X509Certificate } = require('node:crypto');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-admin-csp-'));
+app.setPath('userData', path.join(dir, 'electron-profile'));
+const useTls = process.env.RDP_ADMIN_CSP_TLS === '1';
 let child, window;
 const timer = setTimeout(() => { console.error('Admin CSP test timed out'); cleanup(1); }, 90000);
 function cleanup(code) { clearTimeout(timer); if (window && !window.isDestroyed()) window.destroy(); if (child) child.kill(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} app.exit(code); }
@@ -12,12 +16,34 @@ async function freePort() { return new Promise((resolve, reject) => { const serv
 async function waitFor(fn, label) { for (let n = 0; n < 200; n++) { if (await fn()) return; await new Promise(resolve => setTimeout(resolve, 100)); } throw new Error(`Timed out: ${label}`); }
 app.whenReady().then(async () => {
   const port = await freePort();
-  child = spawn('node', [path.join(__dirname, '../../src/index.js')], { env: { ...process.env, RDP_MANAGER_DATA: dir, RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_PORT: String(port), RDP_MANAGER_ADMIN_PASSWORD: 'initial-admin-test-passphrase' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = { ...process.env, RDP_MANAGER_DATA: dir, RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_PORT: String(port), RDP_MANAGER_ADMIN_PASSWORD: 'initial-admin-test-passphrase' };
+  delete env.RDP_MANAGER_TLS_CERT; delete env.RDP_MANAGER_TLS_KEY;
+  if (useTls) {
+    env.RDP_MANAGER_TLS_CERT = path.join(__dirname, '../fixtures/rdp-test-cert.pem');
+    env.RDP_MANAGER_TLS_KEY = path.join(__dirname, '../fixtures/rdp-test-key.pem');
+    const expectedFingerprint = new X509Certificate(fs.readFileSync(env.RDP_MANAGER_TLS_CERT)).fingerprint256;
+    // Test-only trust of exactly this fixture on the isolated loopback server.
+    app.on('certificate-error', (event, _contents, url, _error, certificate, callback) => {
+      let allowed = false;
+      try { allowed = new URL(url).origin === `https://127.0.0.1:${port}` && new X509Certificate(certificate.data).fingerprint256 === expectedFingerprint; } catch {}
+      if (allowed) event.preventDefault();
+      callback(allowed);
+    });
+  }
+  child = spawn('node', [path.join(__dirname, '../../src/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = ''; child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { output += chunk; });
   child.on('error', error => { console.error(error); cleanup(1); });
-  const base = `http://127.0.0.1:${port}`;
-  await waitFor(async () => { try { return (await fetch(base + '/api/health')).ok; } catch { return false; } }, 'server start');
-  const headers = await fetch(base); assert.match(headers.headers.get('content-security-policy'), /script-src 'self'/);
+  const base = `${useTls ? 'https' : 'http'}://127.0.0.1:${port}`;
+  const request = async target => {
+    if (!useTls) { const response = await fetch(base + target); return { status: response.status, headers: Object.fromEntries(response.headers) }; }
+    return new Promise((resolve, reject) => {
+      const req = https.get(base + target, { rejectUnauthorized: false }, response => { response.resume(); response.on('end', () => resolve({ status: response.statusCode, headers: response.headers })); });
+      req.on('error', reject);
+    });
+  };
+  await waitFor(async () => { try { return (await request('/api/health')).status === 200; } catch { return false; } }, 'server start');
+  const headers = await request('/'); assert.match(headers.headers['content-security-policy'], /script-src 'self'/);
+  assert.equal(headers.headers['strict-transport-security'] || null, useTls ? 'max-age=31536000' : null);
   window = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
   await window.loadURL(base);
   const run = code => window.webContents.executeJavaScript(code);
