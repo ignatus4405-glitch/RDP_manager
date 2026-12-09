@@ -37,6 +37,22 @@ try {
       Write-Host "::error::$details"
       throw "Windows RDP integration failed at $limit MiB"
     }
+    if ($limit -eq '100') {
+      # Separately verify real desktop negotiation through a trusted HTTPS/WSS
+      # transport; the clipboard byte tests below remain HTTP/WS.
+      $env:RDP_S05_WSS_TEST = '1'
+      try {
+        $tlsOutput = node --test server/test/integration/windows-rdp-certificate.test.js 2>&1
+        $tlsCode = $LASTEXITCODE
+        $tlsOutput | ForEach-Object { Write-Host $_ }
+        if ($tlsCode -ne 0) {
+          $details = (($tlsOutput | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+          Write-Host "::error::$details"
+          throw 'Windows RDP HTTPS/WSS test failed'
+        }
+        Write-Host '::notice::Verified real Windows RDP desktop and clipboard initialization over HTTPS/WSS with fixture certificate'
+      } finally { Remove-Item Env:RDP_S05_WSS_TEST -ErrorAction SilentlyContinue }
+    }
     # Full file-stream integration is opt-in outside the dedicated Windows CI.
     # Only run this harness on a disposable runner, never a production host.
     if ($env:RDP_CLIPBOARD_WINDOWS_TEST -eq '1') {
