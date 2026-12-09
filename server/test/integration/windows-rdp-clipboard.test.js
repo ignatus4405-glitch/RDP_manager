@@ -101,7 +101,9 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     t.after(()=>{
       require('node:child_process').spawnSync('schtasks.exe',['/end','/tn',taskName],{stdio:'ignore'});
       require('node:child_process').spawnSync('schtasks.exe',['/delete','/tn',taskName,'/f'],{stdio:'ignore'});
-      fs.rmSync(work,{recursive:true,force:true});
+      // Explorer and the scheduled worker can briefly retain or recreate files
+      // while Windows releases handles; Node retries transient Windows errors.
+      fs.rmSync(work,{recursive:true,force:true,maxRetries:12,retryDelay:250});
     });
     fs.copyFileSync(path.join(__dirname,'windows-rdp-clipboard-worker.ps1'),path.join(work,'worker.ps1'));
     fs.copyFileSync(path.join(__dirname,'windows-rdp-clipboard-reader.cs'),path.join(work,'reader.cs'));
