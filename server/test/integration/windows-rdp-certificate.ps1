@@ -73,6 +73,26 @@ try {
           throw "Windows clipboard test ($scenario) failed for $fileSize MiB files at $limit MiB message limit"
         }
       }
+      if ($limit -eq '100') {
+        # Exercise actual byte transfer and both Explorer endpoints over TLS.
+        $env:RDP_S05_WSS_TEST = '1'
+        $env:RDP_CLIPBOARD_TEST_SIZE_MIB = '2'
+        Remove-Item Env:RDP_CLIPBOARD_TEST_FOLDER -ErrorAction SilentlyContinue
+        if ($env:RDP_CLIPBOARD_EXPLORER_TEST -eq '1') { $env:RDP_CLIPBOARD_TEST_EXPLORER = '1' }
+        try {
+          $tlsOutput = node --test server/test/integration/windows-rdp-clipboard.test.js 2>&1
+          $tlsCode = $LASTEXITCODE
+          $tlsOutput | ForEach-Object { Write-Host $_ }
+          if ($tlsCode -ne 0) {
+            $details = (($tlsOutput | Select-Object -Last 60 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$details"
+            throw 'Windows RDP HTTPS/WSS clipboard test failed'
+          }
+          $tlsSummaries = @($tlsOutput | ForEach-Object { $_.ToString() } | Where-Object { $_ -match '^# Verified (text clipboard|client-to-Windows Explorer paste|Windows-to-client Explorer paste):?' } | ForEach-Object { $_ -replace '^#\s*', '' })
+          if ($env:RDP_CLIPBOARD_TEST_EXPLORER -eq '1' -and $env:RDP_CLIPBOARD_LOCAL_EXPLORER_TEST -eq '1' -and $tlsSummaries.Count -ne 3) { throw 'WSS Explorer prerequisites or summaries missing' }
+          Write-Host "::notice::HTTPS/WSS clipboard: $($tlsSummaries -join ' | ')"
+        } finally { Remove-Item Env:RDP_S05_WSS_TEST -ErrorAction SilentlyContinue }
+      }
     }
   }
 } finally {

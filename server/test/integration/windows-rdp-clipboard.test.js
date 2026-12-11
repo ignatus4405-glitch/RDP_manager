@@ -3,7 +3,10 @@
 // WASM through the authenticated gateway. No credentials are logged.
 const {test, after} = require('node:test'); const assert = require('node:assert/strict');
 const fs=require('node:fs'), os=require('node:os'), path=require('node:path'), crypto=require('node:crypto');
-const http=require('node:http'), express=require('express'), {WebSocket}=require('ws');
+const http=require('node:http'), https=require('node:https'), express=require('express'), {WebSocket}=require('ws');
+const useTls=process.env.RDP_S05_WSS_TEST==='1';
+const cert=fs.readFileSync(path.join(__dirname,'../fixtures/rdp-test-cert.pem'));
+const key=fs.readFileSync(path.join(__dirname,'../fixtures/rdp-test-key.pem'));
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rdp-windows-real-'));
 process.env.RDP_MANAGER_DATA=dir; process.env.RDP_MANAGER_SECRET='isolated-ci-rdp-test';
 const {db}=require('../../src/db'), {signToken}=require('../../src/auth'), router=require('../../src/api');
@@ -13,12 +16,19 @@ after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true});});
 test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,skip:process.platform!=='win32'||process.env.RDP_S06_WINDOWS_TEST!=='1'||process.env.RDP_CLIPBOARD_WINDOWS_TEST!=='1'}, async t=>{
   const user=Number(db.prepare("INSERT INTO users(username,password_hash,role) VALUES('ci','x','admin')").run().lastInsertRowid);
   const id=Number(db.prepare("INSERT INTO connections(type,name,address,port) VALUES('rdp','local Windows','127.0.0.1',3389)").run().lastInsertRowid);
-  const app=express();app.use(express.json());app.use('/api',router);const server=http.createServer(app); const wss=attachRdpGateway(server);
+  const app=express();app.use(express.json());app.use('/api',router);const server=useTls ? https.createServer({cert,key},app) : http.createServer(app); const wss=attachRdpGateway(server);
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(async()=>{for(const s of wss.clients)s.terminate();await new Promise(r=>wss.close(r));await new Promise(r=>server.close(r));});
   const token=signToken({sub:user,username:'ci',role:'admin',ver:0});
-  const base=`http://127.0.0.1:${server.address().port}`;
-  const post=(route,body)=>fetch(base+'/api'+route,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)});
+  const base=`${useTls?'https':'http'}://127.0.0.1:${server.address().port}`;
+  const post=(route,body)=>{
+    if (!useTls) return fetch(base+'/api'+route,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)});
+    return new Promise((resolve,reject)=>{
+      const req=https.request(base+'/api'+route,{method:'POST',ca:cert,servername:'localhost',headers:{'content-type':'application/json',authorization:`Bearer ${token}`}},res=>{
+        let data='';res.setEncoding('utf8');res.on('data',chunk=>data+=chunk);res.on('end',()=>resolve({status:res.statusCode,json:async()=>JSON.parse(data)}));
+      });req.on('error',reject);req.end(JSON.stringify(body));
+    });
+  };
   const res=await post('/rdp/certificate/inspect',{connection_id:id}); assert.equal(res.status,200);
   const inspect=await res.json();
   if (!['accept','confirm'].includes(inspect.decision)) {
@@ -35,7 +45,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     assert.match(inspect.fingerprint,/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/);
     assert.equal((await post('/rdp/certificate/confirm',{connection_id:id,challenge:inspect.challenge})).status,200);
   }
-  globalThis.WebSocket=WebSocket;
+  globalThis.WebSocket=useTls ? class TrustedTestWebSocket extends WebSocket { constructor(url, protocols) { super(url, protocols, {ca:cert,servername:'localhost'}); } } : WebSocket;
   let frameCount=0;
   globalThis.ImageData=class {constructor(data,width,height){this.data=data;this.width=width;this.height=height;}};
   globalThis.CanvasRenderingContext2D=class {putImageData(){frameCount++;}};globalThis.Window=class {};globalThis.window=new Window();
@@ -71,7 +81,7 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     for (const item of data.items()) if (item.mimeType()==='text/plain') remoteText=item.value();
   });
   b.username(process.env.RDP_S06_USERNAME);b.password(process.env.RDP_S06_PASSWORD);
-  b.destination('127.0.0.1:3389');b.authToken('none');b.proxyAddress(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
+  b.destination('127.0.0.1:3389');b.authToken('none');b.proxyAddress(`${useTls?'wss':'ws'}://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
   b.desktopSize(new iron.DesktopSize(1024,768));b.renderCanvas(canvas);b.setCursorStyleCallbackContext(canvas);b.setCursorStyleCallback(()=>{});
   b.extension(new iron.Extension('enable_credssp',true));
   session=await b.connect();assert.ok(session);
