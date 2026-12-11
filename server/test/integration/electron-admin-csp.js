@@ -56,8 +56,12 @@ app.whenReady().then(async () => {
   assert.notEqual(await run(`getComputedStyle(document.getElementById('loginView')).display`), 'none');
   const initialPassword = installed ? 'Temporary integration password 923!' : 'initial-admin-test-passphrase';
   await run(`document.getElementById('lUser').value='admin'; document.getElementById('lPass').value=${JSON.stringify(initialPassword)}; document.getElementById('btnLogin').click();`);
-  await waitFor(() => run(`document.getElementById('requiredPasswordView').style.display === 'block'`), 'required password');
-  await run(`document.getElementById('requiredCurrent').value=${JSON.stringify(initialPassword)}; document.getElementById('requiredNew').value='updated-admin-test-passphrase'; document.getElementById('requiredConfirm').value='updated-admin-test-passphrase'; document.getElementById('requiredPasswordForm').requestSubmit();`);
+  // Installer provisioning sets the chosen administrator password directly;
+  // only environment-seeded test accounts require an initial password change.
+  if (!installed) {
+    await waitFor(() => run(`document.getElementById('requiredPasswordView').style.display === 'block'`), 'required password');
+    await run(`document.getElementById('requiredCurrent').value=${JSON.stringify(initialPassword)}; document.getElementById('requiredNew').value='updated-admin-test-passphrase'; document.getElementById('requiredConfirm').value='updated-admin-test-passphrase'; document.getElementById('requiredPasswordForm').requestSubmit();`);
+  }
   await waitFor(() => run(`document.getElementById('appView').style.display === 'block'`), 'dashboard');
   await run(`document.getElementById('uLogin').value='csp-test'; document.getElementById('uName').value='<img src=x onerror=alert(1)>'; document.getElementById('uPass').value='temporary-test-passphrase'; document.getElementById('btnCreateUser').click();`);
   await waitFor(() => run(`Array.from(document.querySelectorAll('#usersTable tr')).some(row => row.textContent.includes('csp-test'))`), 'create user');
@@ -85,6 +89,6 @@ app.whenReady().then(async () => {
   assert.equal(await run(`getComputedStyle(document.body).backgroundColor`), background);
   await run(`document.body.setAttribute('style', 'background-color: rgb(1, 2, 3) !important')`);
   assert.equal(await run(`getComputedStyle(document.body).backgroundColor`), background);
-  console.log(`${installed ? 'Installed service' : 'Source server'}: admin CSP login, required password, user creation, reset, disable, enable, deletion and journals verified; inline script, handler and style blocked`);
+  console.log(`${installed ? 'Installed service' : 'Source server'}: admin CSP login, user creation, reset, disable, enable, deletion and journals verified; inline script, handler and style blocked`);
   cleanup(0);
 }).catch(error => { console.error(error); cleanup(1); });
