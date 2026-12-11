@@ -211,8 +211,14 @@ try {
   Write-Host '::notice::Installed Windows service served admin panel with CSP and matching script'
   $env:RDP_ADMIN_CSP_INSTALLED = '1'
   try {
-    & node_modules/.bin/electron.cmd server/test/integration/electron-admin-csp.js
-    if ($LASTEXITCODE -ne 0) { throw "Installed admin panel GUI test returned $LASTEXITCODE" }
+    $guiOutput = & node_modules/.bin/electron.cmd server/test/integration/electron-admin-csp.js 2>&1
+    $guiCode = $LASTEXITCODE
+    $guiOutput | ForEach-Object { Write-Host $_ }
+    if ($guiCode -ne 0) {
+      $details = (($guiOutput | Select-Object -Last 25 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+      Write-Host "::error::Installed GUI diagnostics: $details"
+      throw "Installed admin panel GUI test returned $guiCode"
+    }
   } finally { Remove-Item Env:RDP_ADMIN_CSP_INSTALLED -ErrorAction SilentlyContinue }
   # GUI activity intentionally changes the test database. Stop to checkpoint it
   # and establish a new baseline before testing data-preserving removal.
