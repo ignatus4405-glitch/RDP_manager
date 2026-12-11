@@ -225,6 +225,36 @@ try {
   Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop
   $svc = Get-Service -Name RDPManagerServer -ErrorAction Stop
   $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)); $svc.Dispose()
+  # Turn on direct HTTPS only in this disposable CI installation using the
+  # repository's test certificate; restore the original service XML afterwards.
+  $script:phase = 'installed admin panel HTTPS'
+  $serviceXml = Join-Path $install 'server\RDPManagerServer.xml'
+  $originalXml = [IO.File]::ReadAllBytes($serviceXml)
+  try {
+    [xml]$xml = Get-Content -LiteralPath $serviceXml -Raw
+    foreach ($entry in @(@('RDP_MANAGER_TLS_CERT', 'server/test/fixtures/rdp-test-cert.pem'), @('RDP_MANAGER_TLS_KEY', 'server/test/fixtures/rdp-test-key.pem'))) {
+      $node = $xml.CreateElement('env')
+      $node.SetAttribute('name', $entry[0]); $node.SetAttribute('value', (Resolve-Path $entry[1]).Path)
+      [void]$xml.service.AppendChild($node)
+    }
+    $xml.Save($serviceXml)
+    Start-TestService
+    $env:RDP_ADMIN_CSP_INSTALLED = '1'; $env:RDP_ADMIN_CSP_TLS = '1'
+    try {
+      $tlsGuiOutput = & node_modules/.bin/electron.cmd server/test/integration/electron-admin-csp.js 2>&1
+      $tlsGuiCode = $LASTEXITCODE
+      $tlsGuiOutput | ForEach-Object { Write-Host $_ }
+      if ($tlsGuiCode -ne 0) {
+        $details = (($tlsGuiOutput | Select-Object -Last 25 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+        Write-Host "::error::Installed HTTPS GUI diagnostics: $details"
+        throw "Installed HTTPS admin panel GUI test returned $tlsGuiCode"
+      }
+    } finally { Remove-Item Env:RDP_ADMIN_CSP_INSTALLED,Env:RDP_ADMIN_CSP_TLS -ErrorAction SilentlyContinue }
+    Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop
+    $svc = Get-Service -Name RDPManagerServer -ErrorAction Stop
+    $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)); $svc.Dispose()
+    Write-Host '::notice::Installed Windows HTTPS service admin GUI and CSP verified'
+  } finally { [IO.File]::WriteAllBytes($serviceXml, $originalXml) }
   $hash = Hash-Data $data
   Start-TestService
   Write-Host '::notice::Installed Windows service admin GUI and preservation baseline verified'

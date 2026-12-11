@@ -10,7 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdp-admin-csp-'));
 app.setPath('userData', path.join(dir, 'electron-profile'));
 const useTls = process.env.RDP_ADMIN_CSP_TLS === '1';
 const installed = process.env.RDP_ADMIN_CSP_INSTALLED === '1';
-if (installed && (!process.env.CI || !process.env.RUNNER_TEMP || useTls)) throw new Error('Installed test requires disposable CI and loopback HTTP');
+if (installed && (!process.env.CI || !process.env.RUNNER_TEMP)) throw new Error('Installed test requires disposable CI and loopback');
 let child, window;
 const timer = setTimeout(() => { console.error('Admin CSP test timed out'); cleanup(1); }, 90000);
 function cleanup(code) { clearTimeout(timer); if (window && !window.isDestroyed()) window.destroy(); if (child) child.kill(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} app.exit(code); }
