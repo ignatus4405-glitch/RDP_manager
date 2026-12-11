@@ -4,74 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>RDP Manager Server — Панель администратора</title>
-<style>
-  :root {
-    --bg: #0d1117; --panel: #161b26; --panel2: #1c2333; --border: #2a3348;
-    --text: #e6e9f0; --muted: #8b94ab; --accent: #3b82f6; --accent2: #2563eb;
-    --green: #22c55e; --red: #ef4444; --yellow: #f59e0b;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
-  .wrap { max-width: 1060px; margin: 0 auto; padding: 28px 22px 60px; }
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
-  .logo { width: 46px; height: 46px; border-radius: 12px; background: linear-gradient(135deg, var(--accent), #7c3aed); display: flex; align-items: center; justify-content: center; font-size: 24px; }
-  h1 { font-size: 20px; font-weight: 650; letter-spacing: .2px; }
-  header p { color: var(--muted); font-size: 13px; margin-top: 2px; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 18px; }
-  .card h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; color: var(--text); }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-  .stat { background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-  .stat .n { font-size: 26px; font-weight: 700; }
-  .stat .l { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; }
-  input, select, textarea { width: 100%; background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 9px; padding: 10px 12px; font-size: 14px; outline: none; font-family: inherit; }
-  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
-  .row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; align-items: end; }
-  button { cursor: pointer; border: none; border-radius: 9px; padding: 10px 16px; font-size: 13.5px; font-weight: 600; color: #fff; background: var(--accent2); transition: background .15s, transform .05s; }
-  button:hover { background: var(--accent); }
-  button:active { transform: translateY(1px); }
-  button.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
-  button.ghost:hover { border-color: var(--accent); }
-  button.danger { background: transparent; border: 1px solid var(--red); color: #fca5a5; }
-  button.danger:hover { background: var(--red); color: #fff; }
-  button.small { padding: 6px 10px; font-size: 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-  td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-  tr:last-child td { border-bottom: none; }
-  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-  .badge.admin { background: #3b82f633; color: #93c5fd; border: 1px solid #3b82f655; }
-  .badge.employee { background: #22c55e22; color: #86efac; border: 1px solid #22c55e44; }
-  .badge.off { background: #ef444422; color: #fca5a5; border: 1px solid #ef444455; }
-  #loginView, #requiredPasswordView { max-width: 420px; margin: 8vh auto 0; }
-  .transport-status { max-width: 1060px; margin: 16px auto 0; padding: 12px 16px; border: 1px solid #64748b; border-radius: 8px; background: #1e293b; color: #e2e8f0; font-size: 13px; line-height: 1.5; }
-  .transport-status[data-kind="http"] { border-color: #fbbf24; background: #422006; color: #fef3c7; }
-  .transport-status[data-kind="https"] { border-color: #4ade80; background: #052e16; color: #dcfce7; }
-  @media (max-width: 1100px) { .transport-status { margin-left: 16px; margin-right: 16px; } }
-  .connection-journal-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 14px; align-items: end; margin: 0 0 14px; padding: 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
-  .connection-journal-filters label { display: grid; gap: 7px; margin: 0; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
-  .connection-journal-filters input, .connection-journal-filters select { width: 100%; min-width: 0; height: 40px; margin: 0; padding: 0 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); color: var(--text); font: inherit; font-weight: 400; color-scheme: dark; outline: none; user-select: text; }
-  .connection-journal-filters input::placeholder { color: var(--muted); }
-  .connection-journal-filters :is(input, select, button):focus-visible, .journal-more-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .connection-journal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .journal-search-button, .journal-clear-button, .journal-more-button { min-height: 40px; padding: 0 15px; border: 1px solid var(--border); border-radius: 9px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
-  .journal-search-button { background: var(--accent2); color: #fff; border-color: var(--accent2); }
-  .journal-search-button:hover { background: var(--accent); }
-  .journal-clear-button, .journal-more-button { background: transparent; color: var(--text); }
-  .journal-clear-button:hover, .journal-more-button:hover { border-color: var(--accent); }
-  .journal-more-button { margin-top: 12px; }
-
-  .journal-table { margin-top: 12px; max-height: 55vh; overflow: auto; }
-  .journal-table td { overflow-wrap: anywhere; }
-  .login-security-alert { white-space: pre-line; max-height: 250px; overflow-y: auto; }
-  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 20px; max-width: 420px; width: 90%; }
-  dialog::backdrop { background: #000a; }
-  #appView { display: none; }
-  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-  .toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--accent); padding: 10px 20px; border-radius: 10px; font-size: 13.5px; display: none; z-index: 50; max-width: 90vw; }
-  .muted { color: var(--muted); font-size: 12.5px; }
-  code { background: var(--panel2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; font-size: 12px; }
-</style>
+<link rel="stylesheet" href="admin.css">
 </head>
 <body>
 
@@ -79,22 +12,22 @@
 
 <!-- Экран входа -->
 <div id="loginView" class="card">
-  <div style="text-align:center;margin-bottom:16px">
-    <div class="logo" style="margin:0 auto 12px">🖥️</div>
+  <div class="login-heading">
+    <div class="logo login-logo">🖥️</div>
     <h1>RDP Manager Server</h1>
-    <p class="muted" style="margin-top:6px">Панель администрирования сервера</p>
+    <p class="muted login-subtitle">Панель администрирования сервера</p>
   </div>
   <label for="lUser">Логин</label>
   <input id="lUser" autocomplete="username" value="admin" />
   <label for="lPass">Пароль</label>
   <input id="lPass" type="password" autocomplete="current-password" placeholder="Пароль" />
-  <div style="margin-top:14px; display:flex; gap:10px; align-items:center">
-    <button id="btnLogin" style="flex:1">Войти</button>
+  <div class="login-actions">
+    <button id="btnLogin">Войти</button>
   </div>
-  <p class="muted" style="margin-top:12px">Войдите под существующей учётной записью или под администратором, созданным при первоначальной настройке.</p>
+  <p class="muted margin-top-12">Войдите под существующей учётной записью или под администратором, созданным при первоначальной настройке.</p>
 </div>
 
-<div id="requiredPasswordView" class="login card" style="display:none">
+<div id="requiredPasswordView" class="login card">
   <h1>Смена пароля</h1>
   <p class="muted">Перед продолжением необходимо сменить начальный или сброшенный пароль.</p>
   <form id="requiredPasswordForm">
@@ -110,7 +43,7 @@
 <!-- Приложение -->
 <div id="appView" class="wrap">
   <div class="topbar">
-    <header style="margin:0">
+    <header>
       <div class="logo">🖥️</div>
       <div>
         <h1>RDP Manager Server</h1>
@@ -120,7 +53,7 @@
     <button class="ghost" id="btnLogout">Выйти</button>
   </div>
 
-  <div id="loginSecurityAlert" class="transport-status login-security-alert" role="status" aria-live="polite" style="display:none"></div>
+  <div id="loginSecurityAlert" class="transport-status login-security-alert" role="status" aria-live="polite"></div>
   <div class="card">
     <h2>Состояние сервера</h2>
     <div class="stats">
@@ -129,14 +62,14 @@
       <div class="stat"><div class="n" id="stUsers">—</div><div class="l">Учётных записей</div></div>
       <div class="stat"><div class="n" id="stAdmins">—</div><div class="l">Администраторов</div></div>
     </div>
-    <p class="muted" style="margin-top:12px">Подключения и документация наполняются через десктоп-клиент RDP Manager (разделы «Подключения» и «Документация»). Здесь — управление учётными записями.</p>
+    <p class="muted margin-top-12">Подключения и документация наполняются через десктоп-клиент RDP Manager (разделы «Подключения» и «Документация»). Здесь — управление учётными записями.</p>
   </div>
 
   <div class="card">
     <h2>Журнал входов</h2>
     <p class="muted">До 10 000 записей за 30 дней. Видимый серверу IP может быть адресом прокси.</p>
     <button id="journalRefresh" class="ghost">Обновить</button>
-    <button id="journalMore" class="ghost" style="display:none">Показать ещё</button>
+    <button id="journalMore" class="ghost">Показать ещё</button>
     <p id="journalStatus" class="muted" role="status" aria-live="polite">Нажмите «Обновить».</p>
       <div class="table-wrap journal-table"><table class="table"><thead><tr><th scope="col">Время</th><th scope="col">Результат</th><th scope="col">Логин</th><th scope="col">IP</th></tr></thead><tbody id="journalContent"></tbody></table></div>
   </div>
@@ -163,15 +96,15 @@
       <div><label>Роль</label><select id="uRole"><option value="employee">Сотрудник</option><option value="admin">Администратор</option></select></div>
       <div><label>Пароль *</label><input id="uPass" type="password" placeholder="мин. 12 символов" aria-describedby="uPassHint" /><p id="uPassHint" class="muted" aria-live="polite"></p></div>
     </div>
-    <div style="margin-top:12px"><button id="btnCreateUser">Создать</button></div>
-    <p class="muted" style="margin-top:8px">Новый пользователь при первом входе обязан сменить пароль.</p>
+    <div class="margin-top-12"><button id="btnCreateUser">Создать</button></div>
+    <p class="muted margin-top-8">Новый пользователь при первом входе обязан сменить пароль.</p>
   </div>
 
   <div class="card">
     <h2>Учётные записи</h2>
-    <div style="overflow-x:auto">
+    <div class="table-overflow">
       <table>
-        <thead><tr><th>Логин</th><th>ФИО</th><th>Роль</th><th>Статус</th><th style="width:260px">Действия</th></tr></thead>
+        <thead><tr><th>Логин</th><th>ФИО</th><th>Роль</th><th>Статус</th><th class="user-actions-column">Действия</th></tr></thead>
         <tbody id="usersTable"></tbody>
       </table>
     </div>
@@ -194,229 +127,7 @@
 
 <script src="password-strength.js"></script>
 <script src="connection-journal.js"></script>
-<script>
-'use strict';
-const transportStatus = document.getElementById('transportStatus');
-if (window.location.protocol === 'http:') {
-  transportStatus.dataset.kind = 'http';
-  transportStatus.textContent = 'HTTP: соединение не шифруется. При сетевом доступе логин, пароль и данные могут быть перехвачены. По возможности используйте HTTPS.';
-} else if (window.location.protocol === 'https:') {
-  transportStatus.dataset.kind = 'https';
-  transportStatus.textContent = 'HTTPS: браузер подключён к этому адресу по HTTPS. Проверьте адрес и доверие к сертификату сервера.';
-} else {
-  transportStatus.dataset.kind = 'unknown';
-  transportStatus.textContent = 'Не удалось определить протокол подключения. Проверьте адрес сервера.';
-}
-let token = sessionStorage.getItem('rdp_admin_token') || null;
-let me = null;
+<script src="admin.js"></script>
 
-const $ = (id) => document.getElementById(id);
-const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 3500); };
-
-async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    method: opts.method || 'GET',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
-  let data = {};
-  try { data = await res.json(); } catch {}
-  if (res.status === 401) { logout(); throw new Error(data.error || 'Требуется вход'); }
-  if (!res.ok) throw new Error(data.error || ('Ошибка ' + res.status));
-  return data;
-}
-
-async function login() {
-  try {
-    const data = await api('/login', { method: 'POST', body: { username: $('lUser').value.trim(), password: $('lPass').value } });
-    if (data.user.role !== 'admin') { toast('Панель доступна только администраторам'); return; }
-    token = data.token; me = data.user;
-    sessionStorage.setItem('rdp_admin_token', token);
-    showApp();
-  } catch (e) { toast(e.message); }
-}
-
-function logout() {
-  connectionJournalUI?.reset();
-  token = null; me = null; $('journalContent').textContent = ''; $('journalStatus').textContent = ''; $('journalMore').style.display = 'none'; journalCursor = null; journalRequest++; $('loginSecurityAlert').style.display = 'none'; sessionStorage.removeItem('rdp_admin_token');
-  $('appView').style.display = 'none'; $('requiredPasswordView').style.display = 'none'; $('requiredPasswordForm').reset(); $('requiredError').textContent = ''; $('lPass').value = ''; $('loginView').style.display = 'block';
-}
-
-async function showApp() {
-  $('loginView').style.display = 'none'; $('appView').style.display = 'none'; $('requiredPasswordView').style.display = 'none';
-  try {
-    const { user } = await api('/me'); me = user;
-    if (user.role !== 'admin') { logout(); toast('Панель доступна только администраторам'); return; }
-    if (user.must_change_password) { $('requiredPasswordView').style.display = 'block'; $('requiredCurrent').focus(); return; }
-    $('appView').style.display = 'block';
-    $('whoAmI').textContent = `Вы вошли: ${user.full_name || user.username} (администратор)`;
-    refresh();
-  } catch (e) { logout(); toast(e.message); }
-}
-$('requiredLogout').addEventListener('click', logout);
-$('requiredPasswordForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const current = $('requiredCurrent').value, next = $('requiredNew').value;
-  const error = $('requiredError'); error.textContent = '';
-  if (Array.from(next).length < 12) { error.textContent = 'Новый пароль — минимум 12 символов'; return; }
-  if (next !== $('requiredConfirm').value) { error.textContent = 'Пароли не совпадают'; return; }
-  $('requiredSubmit').disabled = true;
-  const activeToken = token;
-  try {
-    const result = await api('/change-password', { method: 'POST', body: { current_password: current, new_password: next } });
-    if (token !== activeToken) return;
-    if (!result.token) throw new Error('Сервер не вернул новый токен. Войдите снова.');
-    token = result.token; sessionStorage.setItem('rdp_admin_token', token);
-    $('requiredPasswordForm').reset(); $('lPass').value = ''; await showApp();
-  } catch (e) { if (token === activeToken) error.textContent = e.message; }
-  finally { $('requiredSubmit').disabled = false; }
-});
-
-async function refresh() {
-  try {
-    const stats = await api('/stats');
-    $('stConnections').textContent = stats.connections;
-    $('stDocuments').textContent = stats.documents;
-    $('stUsers').textContent = stats.users;
-    $('stAdmins').textContent = stats.admins;
-    const { users } = await api('/users');
-    $('usersTable').innerHTML = users.map(u => `
-      <tr>
-        <td><strong>${esc(u.username)}</strong></td>
-        <td>${esc(u.full_name || '—')}</td>
-        <td><span class="badge ${u.role}">${u.role === 'admin' ? 'Администратор' : 'Сотрудник'}</span></td>
-        <td>${u.disabled ? '<span class="badge off">Отключена</span>' : (u.must_change_password ? '<span class="muted">Пароль не сменён</span>' : '<span style="color:var(--green)">Активна</span>')}</td>
-        <td>
-          <button class="ghost small" onclick="toggleDisable(${u.id}, ${u.disabled ? 0 : 1})">${u.disabled ? 'Включить' : 'Отключить'}</button>
-          <button class="ghost small" onclick="resetPass(${u.id}, '${esc(u.username)}')">Сброс пароля</button>
-          <button class="danger small" onclick="removeUser(${u.id}, '${esc(u.username)}')">Удалить</button>
-        </td>
-      </tr>`).join('');
-  } catch (e) { toast(e.message); }
-}
-
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
-
-async function toggleDisable(id, disabled) {
-  try { await api('/users/' + id, { method: 'PUT', body: { disabled: !!disabled } }); toast('Готово'); refresh(); }
-  catch (e) { toast(e.message); }
-}
-
-let resetUserId = null, resetGeneration = 0;
-function resetPass(id, username) {
-  resetUserId = id; resetGeneration++;
-  $('resetSubmit').disabled = false;
-  $('resetUserName').textContent = username;
-  $('resetPassword').value = '';
-  $('resetPasswordError').textContent = '';
-  $('resetPassword').dispatchEvent(new Event('input'));
-  $('resetDialog').showModal();
-  $('resetPassword').focus();
-}
-$('resetForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if ($('resetSubmit').disabled) return;
-  const id = resetUserId, generation = resetGeneration, password = $('resetPassword').value;
-  $('resetSubmit').disabled = true; $('resetPasswordError').textContent = '';
-  try {
-    await api(`/users/${id}/reset-password`, { method: 'POST', body: { password } });
-    if (generation !== resetGeneration) return;
-    $('resetDialog').close(); $('resetPassword').value = ''; resetUserId = null;
-    toast('Пароль сброшен. Пользователь сменит его при входе.'); refresh();
-  } catch (e) { if (generation === resetGeneration) $('resetPasswordError').textContent = e.message; }
-  finally { if (generation === resetGeneration) $('resetSubmit').disabled = false; }
-});
-$('resetCancel').addEventListener('click', () => { $('resetDialog').close(); });
-$('resetDialog').addEventListener('close', () => { $('resetPassword').value = ''; resetUserId = null; resetGeneration++; });
-
-async function removeUser(id, username) {
-  if (!confirm(`Удалить учётную запись «${username}»? Действие необратимо.`)) return;
-  try { await api('/users/' + id, { method: 'DELETE' }); toast('Учётная запись удалена'); refresh(); }
-  catch (e) { toast(e.message); }
-}
-
-window.passwordStrength.bind($('requiredNew'), $('requiredNewHint'));
-window.passwordStrength.bind($('uPass'), $('uPassHint'));
-window.passwordStrength.bind($('resetPassword'), $('resetPasswordHint'));
-async function pollLoginSecurityAlerts() {
-  const node = $('loginSecurityAlert');
-  const activeToken = token, activeUser = me;
-  if (!activeToken || !activeUser || activeUser.role !== 'admin' || activeUser.must_change_password || $('appView').style.display === 'none') { node.style.display = 'none'; return; }
-  try {
-    const response = await fetch('/api/security/login-alerts', { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
-    if (!response.ok) throw new Error('unavailable');
-    const data = await response.json();
-    if (token !== activeToken || me !== activeUser) return;
-    if (!Number.isSafeInteger(data.failed) || !Number.isSafeInteger(data.blocked) || data.failed < 0 || data.blocked < 0 || data.windowMinutes !== 15) throw new Error('invalid');
-    const summary = `Вход: за последние 15 минут — неудачных попыток: ${data.failed}, отклонено ограничителем: ${data.blocked}. Счётчик этого процесса сервера.`;
-    const events = Array.isArray(data.events) ? data.events.slice(0, 100) : null;
-    const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
-    const lines = events ? events.map(event => {
-      const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
-      const kind = event.kind === 'blocked' ? 'отклонён ограничителем' : 'неудачный вход';
-      return `${time} — ${kind} — логин: ${safe(event.username) || 'не указан'} — IP: ${safe(event.ip) || 'неизвестен'}`;
-    }) : [];
-    node.textContent = summary + (events ? (lines.length ? '\nПоследние попытки (до 100):\n' + lines.join('\n') : '') : '\nДетали попыток недоступны в этой версии сервера.');
-    node.style.display = data.failed || data.blocked ? 'block' : 'none';
-  } catch {
-    if (token !== activeToken || me !== activeUser) return;
-    node.textContent = 'Не удалось проверить оповещения о входе; проверьте соединение и авторизацию.';
-    node.style.display = 'block';
-  }
-}
-setInterval(pollLoginSecurityAlerts, 30000);
-
-let journalCursor = null, journalRequest = 0;
-async function loadLoginJournal(append = false) {
-  const activeToken = token, activeUser = me;
-  if (!activeToken || activeUser?.role !== 'admin' || activeUser.must_change_password) return;
-  const request = ++journalRequest;
-  const cursor = append ? journalCursor : null;
-  if (append && !cursor) return;
-  if (!append) { journalCursor = null; $('journalContent').textContent = ''; $('journalStatus').textContent = 'Загрузка…'; $('journalMore').style.display = 'none'; }
-  try {
-    const response = await fetch('' + '/api/security/login-journal?includeSuccess=1' + (cursor ? '&before=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: `Bearer ${activeToken}` }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
-    if (!response.ok) throw new Error('unavailable');
-    const data = await response.json();
-    if (token !== activeToken || me !== activeUser || request !== journalRequest) return;
-    if (!Array.isArray(data.events) || data.events.length > 200 || (data.nextCursor !== null && (!Number.isSafeInteger(data.nextCursor) || data.nextCursor <= 0))) throw new Error('invalid');
-    const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�').slice(0, 100);
-    const rows = document.createDocumentFragment();
-    for (const event of data.events) {
-      const time = Number.isSafeInteger(event.at) && Number.isFinite(new Date(event.at).getTime()) ? new Date(event.at).toLocaleString() : 'время неизвестно';
-      const kind = ({ success: 'Успешный вход', failed: 'Неудачный вход', blocked: 'Отклонён ограничителем' })[event.kind] || 'Неизвестно';
-      const row = document.createElement('tr');
-      for (const value of [time, kind, safe(event.username) || 'не указан', safe(event.ip) || 'неизвестен']) {
-        const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
-      }
-      rows.appendChild(row);
-    }
-    $('journalContent').appendChild(rows);
-    $('journalStatus').textContent = data.writeFailed ? 'ВНИМАНИЕ: некоторые записи не удалось сохранить после запуска сервера.' : (data.supportsSuccess !== true ? 'Сервер старой версии: успешные входы не сохраняются. Обновите сервер.' : (!append && !data.events.length ? 'Записей нет.' : ''));
-    journalCursor = data.nextCursor;
-    $('journalMore').style.display = journalCursor ? 'inline-block' : 'none';
-  } catch {
-    if (token !== activeToken || me !== activeUser || request !== journalRequest) return;
-    $('journalStatus').textContent = 'Не удалось загрузить журнал. Проверьте соединение, авторизацию и версию сервера.';
-    journalCursor = null; $('journalMore').style.display = 'none';
-  }
-}
-$('journalRefresh').addEventListener('click', () => loadLoginJournal());
-$('journalMore').addEventListener('click', () => loadLoginJournal(true));
-
-const connectionJournalUI = window.initConnectionJournal({ baseUrl: () => '', session: () => ({ token, user: me }), isVisible: () => $('appView').style.display !== 'none' });
-$('btnLogin').addEventListener('click', login);
-$('lPass').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
-$('btnLogout').addEventListener('click', logout);
-$('btnCreateUser').addEventListener('click', async () => {
-  try {
-    await api('/users', { method: 'POST', body: { username: $('uLogin').value.trim(), full_name: $('uName').value.trim(), role: $('uRole').value, password: $('uPass').value } });
-    $('uLogin').value = ''; $('uName').value = ''; $('uPass').value = '';
-    toast('Учётная запись создана'); refresh();
-  } catch (e) { toast(e.message); }
-});
-
-if (token) showApp();
-</script>
 </body>
 </html>

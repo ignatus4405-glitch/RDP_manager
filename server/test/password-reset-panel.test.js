@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 test('admin reset dialog submits password and clears it on close', async () => {
   const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(path.join(__dirname, '../web/admin.js'), 'utf8');
   const code = script.slice(script.indexOf('let resetUserId = null'), script.indexOf('async function removeUser'));
   const elements = {};
   for (const id of ['resetUserName', 'resetPassword', 'resetPasswordHint', 'resetPasswordError', 'resetDialog', 'resetForm', 'resetSubmit', 'resetCancel']) elements[id] = { value: '', textContent: '', disabled: false, events: {}, addEventListener(type, fn) { this.events[type] = fn; }, focus() {}, dispatchEvent() {} };
@@ -29,7 +29,7 @@ test('admin reset dialog submits password and clears it on close', async () => {
 
 test('late reset response cannot close a subsequently opened dialog', async () => {
   const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(path.join(__dirname, '../web/admin.js'), 'utf8');
   const code = script.slice(script.indexOf('let resetUserId = null'), script.indexOf('async function removeUser'));
   const elements = {};
   for (const id of ['resetUserName', 'resetPassword', 'resetPasswordError', 'resetDialog', 'resetForm', 'resetSubmit', 'resetCancel']) elements[id] = { value: '', textContent: '', disabled: false, events: {}, addEventListener(type, fn) { this.events[type] = fn; }, focus() {}, dispatchEvent() {} };

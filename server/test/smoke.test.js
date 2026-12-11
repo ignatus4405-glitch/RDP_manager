@@ -73,6 +73,8 @@ test('server smoke: health → login → CRUD → защита доступа', 
   });
 
   assert.ok(await waitForServer(base), 'сервер не поднялся за отведённое время. Лог сервера:\n' + childLog);
+  assert.match(childLog, /прямое HTTP-соединение не шифруется/);
+  assert.doesNotMatch(childLog, /сервер слушает сетевой адрес/);
 
   const post = (url, body, token) =>
     fetch(base + url, {
@@ -87,7 +89,34 @@ test('server smoke: health → login → CRUD → защита доступа', 
   assert.equal(headers.headers.get('x-frame-options'), 'DENY');
   assert.equal(headers.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(headers.headers.get('strict-transport-security'), null);
+  const spoofed = await fetch(base + '/api/health', { headers: { 'X-Forwarded-Proto': 'https' } });
+  assert.equal(spoofed.headers.get('strict-transport-security'), null);
   assert.equal(headers.headers.get('x-powered-by'), null);
+  for (const route of ['/', '/index.html']) {
+    const panel = await get(route);
+    assert.equal(panel.status, 200);
+    const policy = panel.headers.get('content-security-policy');
+    assert.match(policy, /script-src 'self'/);
+    assert.doesNotMatch(policy, /script-src[^;]*'unsafe-inline'/);
+    assert.match(policy, /frame-ancestors 'none'/);
+    assert.match(policy, /style-src 'self'/);
+    assert.doesNotMatch(policy, /style-src[^;]*'unsafe-inline'/);
+    const html = await panel.text();
+    assert.match(html, /<script src="admin.js"><\/script>/);
+    assert.doesNotMatch(html, /<script\s*>|<style\s*>|\s(?:onclick|style)\s*=/i);
+    assert.match(html, /href="admin.css"/);
+  }
+  const css = await get('/admin.css');
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get('content-type'), /text\/css/);
+  const adminJs = await get('/admin.js');
+  assert.equal(adminJs.status, 200);
+  assert.match(adminJs.headers.get('content-type'), /javascript/);
+  assert.equal(adminJs.headers.get('content-security-policy'), null);
+  // The browser-only development client is not governed by the admin policy.
+  const browserClient = await get('/app/index.html');
+  assert.equal(browserClient.headers.get('content-security-policy'), null);
+
 
   // Body-parser client errors must not leak submitted credentials into responses or logs.
   const secretMarker = 'sensitive-test-password-9d40f';

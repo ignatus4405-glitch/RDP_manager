@@ -186,12 +186,79 @@ try {
   Write-Host '::notice::Windows uninstall phase: external install'
   $install = Join-Path $root 'external-app'; $data = Join-Path $root 'external-data'
   Init-Data $data; Install-Server $install $data
-  $hash = Hash-Data $data
   $env:RDP_INSTALL_DIR = $install
   $prepareOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'server\prepare-server-service.ps1') 2>&1
   if ($LASTEXITCODE -ne 0) { throw "Preflight service stop failed: $prepareOutput" }
-  # Remove only the server component through a real silent update first.
+  # Verify the installed Windows service actually serves the new panel assets
+  # and its CSP, then exercise its panel in Electron against a disposable DB.
   Start-TestService
+  $script:phase = 'installed admin panel'
+  $panel = $null
+  for ($i = 0; $i -lt 30 -and -not $panel; $i++) {
+    try { $panel = Invoke-WebRequest -Uri 'http://127.0.0.1:8720/' -UseBasicParsing -TimeoutSec 2 }
+    catch { Start-Sleep -Seconds 1 }
+  }
+  if (-not $panel -or $panel.StatusCode -ne 200) { throw 'Installed service did not serve admin panel' }
+  if (($panel.Headers['Content-Security-Policy'] -join '') -notmatch "script-src 'self'") { throw 'Installed admin panel CSP missing' }
+  if ($panel.Content -notmatch '<script src="admin.js"></script>') { throw 'Installed admin panel did not reference admin.js' }
+  $asset = Invoke-WebRequest -Uri 'http://127.0.0.1:8720/admin.js' -UseBasicParsing -TimeoutSec 5
+  if ($asset.StatusCode -ne 200 -or $asset.Content -notmatch "usersTable") { throw 'Installed admin JavaScript unavailable' }
+  $css = Invoke-WebRequest -Uri 'http://127.0.0.1:8720/admin.css' -UseBasicParsing -TimeoutSec 5
+  if ($css.StatusCode -ne 200 -or $css.Content -notmatch 'login-heading') { throw 'Installed admin stylesheet unavailable' }
+  if ((Get-FileHash -Algorithm SHA256 (Join-Path $install 'server\web\admin.css')).Hash -ne (Get-FileHash -Algorithm SHA256 'server/web/admin.css').Hash) { throw 'Installed admin stylesheet differs from source' }
+  $installedAsset = Join-Path $install 'server\web\admin.js'
+  if ((Get-FileHash -Algorithm SHA256 $installedAsset).Hash -ne (Get-FileHash -Algorithm SHA256 'server/web/admin.js').Hash) { throw 'Installed admin JavaScript differs from source' }
+  Write-Host '::notice::Installed Windows service served admin panel with CSP and matching script'
+  $env:RDP_ADMIN_CSP_INSTALLED = '1'
+  try {
+    $guiOutput = & node_modules/.bin/electron.cmd server/test/integration/electron-admin-csp.js 2>&1
+    $guiCode = $LASTEXITCODE
+    $guiOutput | ForEach-Object { Write-Host $_ }
+    if ($guiCode -ne 0) {
+      $details = (($guiOutput | Select-Object -Last 25 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+      Write-Host "::error::Installed GUI diagnostics: $details"
+      throw "Installed admin panel GUI test returned $guiCode"
+    }
+  } finally { Remove-Item Env:RDP_ADMIN_CSP_INSTALLED -ErrorAction SilentlyContinue }
+  # GUI activity intentionally changes the test database. Stop to checkpoint it
+  # and establish a new baseline before testing data-preserving removal.
+  Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop
+  $svc = Get-Service -Name RDPManagerServer -ErrorAction Stop
+  $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)); $svc.Dispose()
+  # Turn on direct HTTPS only in this disposable CI installation using the
+  # repository's test certificate; restore the original service XML afterwards.
+  $script:phase = 'installed admin panel HTTPS'
+  $serviceXml = Join-Path $install 'server\RDPManagerServer.xml'
+  $originalXml = [IO.File]::ReadAllBytes($serviceXml)
+  try {
+    [xml]$xml = Get-Content -LiteralPath $serviceXml -Raw
+    foreach ($entry in @(@('RDP_MANAGER_TLS_CERT', 'server/test/fixtures/rdp-test-cert.pem'), @('RDP_MANAGER_TLS_KEY', 'server/test/fixtures/rdp-test-key.pem'))) {
+      $node = $xml.CreateElement('env')
+      $node.SetAttribute('name', $entry[0]); $node.SetAttribute('value', (Resolve-Path $entry[1]).Path)
+      [void]$xml.service.AppendChild($node)
+    }
+    $xml.Save($serviceXml)
+    Start-TestService
+    $env:RDP_ADMIN_CSP_INSTALLED = '1'; $env:RDP_ADMIN_CSP_TLS = '1'
+    try {
+      $tlsGuiOutput = & node_modules/.bin/electron.cmd server/test/integration/electron-admin-csp.js 2>&1
+      $tlsGuiCode = $LASTEXITCODE
+      $tlsGuiOutput | ForEach-Object { Write-Host $_ }
+      if ($tlsGuiCode -ne 0) {
+        $details = (($tlsGuiOutput | Select-Object -Last 25 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+        Write-Host "::error::Installed HTTPS GUI diagnostics: $details"
+        throw "Installed HTTPS admin panel GUI test returned $tlsGuiCode"
+      }
+    } finally { Remove-Item Env:RDP_ADMIN_CSP_INSTALLED,Env:RDP_ADMIN_CSP_TLS -ErrorAction SilentlyContinue }
+    Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop
+    $svc = Get-Service -Name RDPManagerServer -ErrorAction Stop
+    $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)); $svc.Dispose()
+    Write-Host '::notice::Installed Windows HTTPS service admin GUI and CSP verified'
+  } finally { [IO.File]::WriteAllBytes($serviceXml, $originalXml) }
+  $hash = Hash-Data $data
+  Start-TestService
+  Write-Host '::notice::Installed Windows service admin GUI and preservation baseline verified'
+  # Remove only the server component through a real silent update first.
   $script:phase = 'remove server component'
   Write-Host '::notice::Windows uninstall phase: remove server component'
   Set-ItemProperty -Path $components -Name ServerInstalled -Value '0'

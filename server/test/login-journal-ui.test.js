@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 for (const type of ['desktop', 'web']) test(`${type} journal displays safely, pages and ignores stale response`, async () => {
-  const source = fs.readFileSync(path.join(__dirname, type === 'web' ? '../web/index.html' : '../../client/renderer/app.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, type === 'web' ? '../web/admin.js' : '../../client/renderer/app.js'), 'utf8');
   const code = source.slice(source.indexOf('let journalCursor = null'), source.indexOf("$('journalMore').addEventListener('click', () => loadLoginJournal(true));") + "$('journalMore').addEventListener('click', () => loadLoginJournal(true));".length);
   class Element {
     constructor() { this.children = []; this.style = {}; this.classList = { add() {}, toggle() {} }; this._text = ''; }

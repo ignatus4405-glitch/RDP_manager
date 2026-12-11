@@ -72,6 +72,16 @@ jobs:
             exit $code
           }
 
+      - name: Проверка CSP и административной панели в Electron
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($tls in @('0', '1')) {
+            $env:RDP_ADMIN_CSP_TLS = $tls
+            & node_modules/.bin/electron.cmd server/test/integration/electron-admin-csp.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Проверка нативного OLE-компонента
         if: runner.os == 'Windows'
         shell: pwsh

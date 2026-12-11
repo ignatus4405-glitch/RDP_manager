@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 test('admin web panel displays aggregate warnings without forcing logout on poll failure', async () => {
   const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(path.join(__dirname, '../web/admin.js'), 'utf8');
   const code = script.slice(script.indexOf('async function pollLoginSecurityAlerts()'), script.indexOf('setInterval(pollLoginSecurityAlerts'));
   const node = { style: {}, textContent: '' }, app = { style: { display: 'block' } }; let status = true;
   const context = vm.createContext({ token: 'token', me: { role: 'admin' }, $: id => id === 'loginSecurityAlert' ? node : app, AbortSignal, fetch: async () => ({ ok: status, json: async () => ({ failed: 5, blocked: 2, windowMinutes: 15, events: [{ kind: 'blocked', at: 1760000000000, username: 'ivanov', ip: '2001:db8::4' }] }) }) });

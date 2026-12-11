@@ -78,7 +78,12 @@ app.get('/api/health', (req, res) => res.json({ ok: true, service: 'rdp-manager-
 app.use('/api', api);
 
 // Встроенная серверная веб-панель (статус, пользователи)
-app.use(express.static(WEB_DIR));
+// This policy is limited to the admin document, not the source-only /app/ client.
+// Inline scripts, handlers and styles are forbidden. Proxy headers are not trusted.
+const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+app.use(express.static(WEB_DIR, { setHeaders(res, filePath) {
+  if (path.extname(filePath).toLowerCase() === '.html') res.setHeader('Content-Security-Policy', ADMIN_CSP);
+} }));
 
 // Веб-режим десктоп-клиента: если рядом есть client/renderer, он доступен по /app/
 const webMode = fs.existsSync(path.join(CLIENT_RENDERER, 'index.html'));
@@ -114,6 +119,12 @@ async function start() {
     console.log(`  Веб-панель:   ${scheme}://${HOST}:${PORT}/`);
     if (webMode) console.log(`  Веб-режим:    ${scheme}://${HOST}:${PORT}/app/  (клиент в браузере)`);
     console.log(`  База данных:  ${DATA_DIR}`);
+    if (!['127.0.0.1', '::1', 'localhost'].includes(HOST.toLowerCase())) {
+      console.warn('  ВНИМАНИЕ: сервер слушает сетевой адрес. Ограничьте доступ брандмауэром; для только локального доступа задайте RDP_MANAGER_HOST=127.0.0.1.');
+    }
+    if (!tlsEnabled) {
+      console.warn('  ВНИМАНИЕ: прямое HTTP-соединение не шифруется. Используйте HTTPS/WSS; при TLS-прокси защитите также участок прокси—сервер.');
+    }
     if (seededAdmin) {
       console.log('----------------------------------------------');
       console.log('  Создана учётная запись администратора:');
