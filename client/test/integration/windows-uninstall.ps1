@@ -186,12 +186,11 @@ try {
   Write-Host '::notice::Windows uninstall phase: external install'
   $install = Join-Path $root 'external-app'; $data = Join-Path $root 'external-data'
   Init-Data $data; Install-Server $install $data
-  $hash = Hash-Data $data
   $env:RDP_INSTALL_DIR = $install
   $prepareOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'server\prepare-server-service.ps1') 2>&1
   if ($LASTEXITCODE -ne 0) { throw "Preflight service stop failed: $prepareOutput" }
   # Verify the installed Windows service actually serves the new panel assets
-  # and its CSP, not just a source-tree copy. Do not log in or modify the DB.
+  # and its CSP, then exercise its panel in Electron against a disposable DB.
   Start-TestService
   $script:phase = 'installed admin panel'
   $panel = $null
@@ -210,6 +209,19 @@ try {
   $installedAsset = Join-Path $install 'server\web\admin.js'
   if ((Get-FileHash -Algorithm SHA256 $installedAsset).Hash -ne (Get-FileHash -Algorithm SHA256 'server/web/admin.js').Hash) { throw 'Installed admin JavaScript differs from source' }
   Write-Host '::notice::Installed Windows service served admin panel with CSP and matching script'
+  $env:RDP_ADMIN_CSP_INSTALLED = '1'
+  try {
+    & node_modules/.bin/electron.cmd server/test/integration/electron-admin-csp.js
+    if ($LASTEXITCODE -ne 0) { throw "Installed admin panel GUI test returned $LASTEXITCODE" }
+  } finally { Remove-Item Env:RDP_ADMIN_CSP_INSTALLED -ErrorAction SilentlyContinue }
+  # GUI activity intentionally changes the test database. Stop to checkpoint it
+  # and establish a new baseline before testing data-preserving removal.
+  Stop-Service -Name RDPManagerServer -Force -ErrorAction Stop
+  $svc = Get-Service -Name RDPManagerServer -ErrorAction Stop
+  $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)); $svc.Dispose()
+  $hash = Hash-Data $data
+  Start-TestService
+  Write-Host '::notice::Installed Windows service admin GUI and preservation baseline verified'
   # Remove only the server component through a real silent update first.
   $script:phase = 'remove server component'
   Write-Host '::notice::Windows uninstall phase: remove server component'
