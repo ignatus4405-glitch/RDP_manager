@@ -14,7 +14,7 @@ function setup({install=async()=>true,exit=async()=>true}={}){
  };
  class Window extends EventEmitter{constructor(){super();this.dead=false;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};windows.push(this);}loadFile(file){this.webContents.mainFrame.url=pathToFileURL(file).href;} isDestroyed(){return this.dead;}destroy(){this.dead=true;this.emit('closed');}close(){this.destroy();}focus(){}show(){}}
  const main={visible:true,isDestroyed:()=>false,hide(){this.visible=false;},show(){this.visible=true;}};
- const view={locked:false,setLocked(v){this.locked=v;}};
+ const view={locked:false,pending:false,setLocked(v){this.locked=v;},hasPendingInteractions(){return this.pending;}};
  const coordinator=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:view,installToken:install,exitSession:exit,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}},schedule:()=>{}});
  return {coordinator,calls,windows,main,view,monitor,tick:()=>tick(),setIdle:n=>{idle=n;},setMinutes:n=>{minutes=n;},failPolicy:()=>{policyStatus=503;},event:()=>{const w=windows.at(-1);return {sender:w.webContents,senderFrame:w.webContents.mainFrame};}};
 }
@@ -117,4 +117,16 @@ test('unconfirmed locked exit keeps the controller locked until explicit force c
  await c.start('https://example.test','token');a.monitor.emit('lock-screen');
  assert.deepEqual(await c.exit(a.event(),false),{ok:false,code:'unconfirmed'});assert.equal(c.isLocked(),true);assert.equal(a.main.visible,false);
  assert.deepEqual(await c.exit(a.event(),true),{ok:true});assert.equal(attempts,2);assert.equal(a.main.visible,false);
+});
+
+test('unlock waits for an in-flight web chooser command before revealing content',async()=>{
+ let installed=0;const a=setup({install:async()=>{installed++;return true;}}),c=a.coordinator;
+ await c.start('https://example.test','token');a.monitor.emit('lock-screen');a.view.pending=true;
+ assert.deepEqual(await c.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(installed,0);assert.equal(a.main.visible,false);
+ a.view.pending=false;assert.deepEqual(await c.verify(a.event(),'right'),{ok:true});assert.equal(installed,1);assert.equal(a.main.visible,true);c.stop();
+});
+test('a chooser becoming pending during token installation prevents reveal',async()=>{
+ let release;const a=setup({install:()=>new Promise(resolve=>{release=resolve;})}),c=a.coordinator;
+ await c.start('https://example.test','token');a.monitor.emit('lock-screen');const result=c.verify(a.event(),'right');await new Promise(setImmediate);
+ a.view.pending=true;release(true);assert.deepEqual(await result,{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(c.isLocked(),true);
 });

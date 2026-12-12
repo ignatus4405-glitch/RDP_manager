@@ -121,3 +121,10 @@ test('closing during experimental bootstrap does not load a stale page',async()=
  let finish;const chooser={start:()=>new Promise(resolve=>{finish=resolve;}),invalidate:()=>{},close:()=>{}};
  const {manager,views}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);const wc=views[0].webContents;manager.close();finish();await new Promise(setImmediate);assert.deepEqual(wc.loads,['about:blank']);
 });
+
+test('experimental web view reports pending chooser work and fails closed on errors',async()=>{
+ let pending=true,throws=false;const chooser={start:async()=>{},invalidate:()=>{},close:()=>{},isPending:()=>{if(throws)throw Error('unavailable');return pending;}};
+ const {manager}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);
+ assert.equal(manager.hasPendingInteractions(),true);pending=false;assert.equal(manager.hasPendingInteractions(),false);throws=true;assert.equal(manager.hasPendingInteractions(),true);
+ manager.close();assert.equal(manager.hasPendingInteractions(),false);
+});

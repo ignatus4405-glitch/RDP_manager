@@ -75,3 +75,10 @@ test('opt-in directory chooser passes exactly one directory and discards a selec
  await b.guard.start();b.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:4,mode:'selectMultiple'});await tick();b.lock();b.finish(['/tmp/example']);await tick();
  assert.equal(b.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);b.guard.close();
 });
+
+test('a sent DOM command remains pending across a lock until Chromium responds',async()=>{
+ const a=fixture(),send=a.debug.sendCommand;let finishCommand;
+ a.debug.sendCommand=async function(name,...args){if(name==='DOM.setFileInputFiles')return new Promise(resolve=>{finishCommand=resolve;});return send.call(this,name,...args);};
+ await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectSingle'});await tick();a.finish(['/tmp/example']);await tick();
+ assert.equal(typeof finishCommand,'function');a.lock();assert.equal(a.guard.isPending(),true);finishCommand({});await tick();assert.equal(a.guard.isPending(),false);a.guard.close();
+});

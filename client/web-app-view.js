@@ -154,6 +154,13 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
       if (!locked) loadPending(active);
     }
   }
-  return { open, close, bounds, action, setLocked };
+  // A chooser command may still be in flight after its native dialog closes.
+  // Keep the lock screen up until it has settled. This does not cancel an
+  // already-dispatched Chromium command or prove when its side effects occur.
+  function hasPendingInteractions() {
+    if (!active?.chooser) return false;
+    try { return active.chooser.isPending() !== false; } catch { return true; }
+  }
+  return { open, close, bounds, action, setLocked, hasPendingInteractions };
 }
 module.exports = { createWebAppView };

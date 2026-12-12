@@ -12,6 +12,10 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
   let state = 'inactive', epoch = 0, pendingToken = null, earlySecurityEvent = null;
   const report = error => { try { onError(error); } catch {} };
   const cancelDelivery = () => { try { cancelInstall(); } catch (error) { report(error); } };
+  function interactionsPending() {
+    try { return !!(dialogGuard && dialogGuard.activeCount() !== 0) || (typeof webAppView?.hasPendingInteractions === 'function' && webAppView.hasPendingInteractions() !== false); }
+    catch (error) { report(error); return true; }
+  }
   let screen;
   const timer = createIdleLockController({
     ...timerOptions, powerMonitor, onError:report,
@@ -32,9 +36,9 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
     },
     beforeReveal:async () => {
       const version = epoch, token = pendingToken, boundIdentity = identity.snapshot(); pendingToken = null;
-      if (state !== 'active' || !timer.isLocked() || !token || !boundIdentity || (dialogGuard && dialogGuard.activeCount() !== 0)) return false;
+      if (state !== 'active' || !timer.isLocked() || !token || !boundIdentity || interactionsPending()) return false;
       const installed = await installToken(token, boundIdentity);
-      return installed === true && state === 'active' && timer.isLocked() && version === epoch;
+      return installed === true && state === 'active' && timer.isLocked() && version === epoch && !interactionsPending();
     },
     onUnlocked:() => { pendingToken = null; epoch++; timer.unlock(); dialogGuard?.unlock(); },
     exitSession:async force => {

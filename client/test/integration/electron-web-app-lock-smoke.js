@@ -28,7 +28,8 @@ async function run(){
  await main.loadURL('data:text/html,<html><body>manager fixture</body></html>');
  const nativeGuard=createNativeDialogGuard(createIsolatedDialog({spawnProcess:(exe,args,options)=>{child=spawn(exe,args,options);return child;}}));
  const dialogs={showMessageBox:async()=>({response:1}),showOpenDialog:(...args)=>nativeGuard.showOpenDialog(...args)};
- webApp=createWebAppView(()=>main,undefined,dialogs,{createChooser:createWebFileChooserPrototype});
+ let simulatedBusy=false;
+ webApp=createWebAppView(()=>main,undefined,dialogs,{createChooser:options=>{const guard=createWebFileChooserPrototype(options);return {...guard,isPending:()=>simulatedBusy || guard.isPending()};}});
  const sid='a'.repeat(43),user={id:1,username:'fixture',disabled:false,must_change_password:false};
  const ok=data=>({ok:true,status:200,json:async()=>data});
  const fetch=async(url,options={})=>{
@@ -56,6 +57,9 @@ async function run(){
  await waitFor(()=>!lock.webContents.isLoadingMainFrame() && lock.webContents.getURL().startsWith('file:'),'lock document');
  assert.deepEqual(await lock.webContents.executeJavaScript("window.lockWindow.verify('wrong')"),{ok:false,code:'invalid'});
  assert.equal(view.webContents.isDestroyed(),false);
+ // Simulate a delayed DevTools response after the real chooser has closed.
+ simulatedBusy=true;assert.deepEqual(await lock.webContents.executeJavaScript("window.lockWindow.verify('correct')"),{ok:false,code:'offline'});
+ assert.equal(main.isVisible(),false);simulatedBusy=false;
  void lock.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'unlock');
  assert.equal(view.getVisible(),true);assert.equal(view.webContents.isDestroyed(),false);
