@@ -1,0 +1,32 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
+const {createWebFileChooserPrototype}=require('../web-file-chooser-prototype');
+const tick=()=>new Promise(setImmediate);
+function fixture(){
+ const contents=new EventEmitter(),debug=contents.debugger=new EventEmitter(),calls=[],errors=[];
+ let attached=false,locked=false,finish;
+ debug.attach=()=>{attached=true;};debug.detach=()=>{attached=false;};debug.isAttached=()=>attached;
+ debug.sendCommand=async(name,args)=>{calls.push({name,args});};
+ const dialogs={showOpenDialog:()=>new Promise(resolve=>{finish=resolve;})};
+ const guard=createWebFileChooserPrototype({contents,window:{},dialogs,isLocked:()=>locked,onFailure:e=>errors.push(e.message)});
+ return {contents,debug,calls,errors,guard,lock:()=>{locked=true;guard.invalidate();},finish:files=>finish({canceled:false,filePaths:files})};
+}
+test('intercepts a selection and forwards only chosen paths to the requested node',async()=>{
+ const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:5,mode:'selectSingle'});a.finish(['/tmp/example']);await tick();
+ assert.deepEqual(a.calls.at(-1),{name:'DOM.setFileInputFiles',args:{files:['/tmp/example'],backendNodeId:5}});a.guard.close();assert.equal(a.debug.isAttached(),false);
+});
+test('selection is discarded across lock, navigation or close and cannot overlap',async()=>{
+ for(const mutate of [a=>a.lock(),a=>a.contents.emit('did-start-navigation',{},'',false,true),a=>a.guard.close()]){
+  const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:1,mode:'selectMultiple'});
+  a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:2,mode:'selectSingle'});mutate(a);a.finish(['/tmp/example']);await tick();
+  assert.equal(a.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);a.guard.close();
+ }
+});
+test('unknown chooser modes and invalid nodes fail closed; unexpected detach is reported',async()=>{
+ const a=fixture();await a.guard.start();
+ for(const params of [{backendNodeId:1,mode:'selectFolder'},{backendNodeId:0,mode:'selectSingle'},{mode:'selectSingle'}])a.debug.emit('message',{},'Page.fileChooserOpened',params);
+ assert.equal(a.guard.isPending(),false);a.debug.emit('detach');assert.match(a.errors[0],/detached/);a.guard.close();
+});
+test('failed instrumentation cannot leave debugger attached',async()=>{
+ const a=fixture();a.debug.sendCommand=async()=>{throw Error('no CDP');};await assert.rejects(a.guard.start(),/no CDP/);assert.equal(a.debug.isAttached(),false);
+});
