@@ -10,16 +10,16 @@ const {createIsolatedDialog} = require('../../isolated-dialog');
 const {createNativeDialogGuard} = require('../../native-dialog-guard');
 const execute = promisify(execFile), helper = path.join(__dirname, 'windows-dialog-visible.ps1');
 const deadline = setTimeout(() => { console.error('Dialog smoke timed out'); app.exit(1); }, 90000);
-let parent, currentChild;
+let parent, currentChild, childOutput='', visibilityError='';
 async function visible(pid,title) {
   try { await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',helper,'-ProcessId',String(pid),'-Title',title],{timeout:5000,windowsHide:true}); return true; }
-  catch { return false; }
+  catch (error) { if (error.stderr) visibilityError = String(error.stderr).slice(-4000); return false; }
 }
 async function run() {
   assert.equal(process.platform,'win32');
   await app.whenReady();
   parent = new BrowserWindow({width:480,height:320,show:true,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true}});
-  const backend=createIsolatedDialog({spawnProcess:(...args)=>{currentChild=spawn(...args); return currentChild;}});
+  const backend=createIsolatedDialog({spawnProcess:(exe,args,options)=>{ currentChild=spawn(exe,args,{...options,stdio:['ignore','pipe','pipe','ipc']}); for (const stream of [currentChild.stdout,currentChild.stderr]) stream.on('data', chunk => { childOutput=(childOutput+chunk).slice(-8000); }); return currentChild; }});
   const guard=createNativeDialogGuard(backend);
   for (const [method,options] of [
     ['showOpenDialog',{title:'RDP Manager Test Open',properties:['openFile']}],
@@ -29,7 +29,7 @@ async function run() {
     guard.unlock(); const pending=guard[method](parent,options), child=currentChild;
     assert.ok(child?.pid); let found=false;
     for (let n=0;n<15 && !found;n++) { found=await visible(child.pid,options.title); if(!found) await new Promise(r=>setTimeout(r,350)); }
-    assert.ok(found,`${method}: native dialog did not become visible in helper`);
+    assert.ok(found,`${method}: native dialog did not become visible in helper; child exit=${child.exitCode} signal=${child.signalCode}; output=${childOutput}; visibility error=${visibilityError}`);
     assert.equal(parent.isEnabled(),false); guard.lock();
     const result=await pending;
     assert.equal(guard.activeCount(),0);assert.equal(parent.isEnabled(),true);

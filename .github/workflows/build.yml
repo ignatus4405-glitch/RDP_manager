@@ -82,6 +82,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Отмена настоящих Windows-диалогов при блокировке (прототип)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-isolated-dialog-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
       - name: Проверка нативного OLE-компонента
         if: runner.os == 'Windows'
         shell: pwsh
@@ -200,13 +213,6 @@ jobs:
               exit $code
             }
           }
-
-      - name: Отмена настоящих Windows-диалогов при блокировке (прототип)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          & node_modules/.bin/electron.cmd client/test/integration/electron-isolated-dialog-smoke.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Проверка запуска обновления с повышением прав
         if: runner.os == 'Windows'
