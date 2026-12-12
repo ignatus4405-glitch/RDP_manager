@@ -26,3 +26,13 @@ test('closed parent or invalid result never yields a selection; concurrent dialo
 test('spawn error fails closed and restores parent only after close event',async()=>{
  const a=setup(),pending=a.isolated.showOpenDialog(a.parent,{}),child=a.children[0];child.emit('error',Error('spawn failed'));assert.equal(a.enabled(),false);child.emit('close',-1);await assert.rejects(pending,/spawn failed/);assert.equal(a.enabled(),true);
 });
+test('prompt returns validated text only after helper exits',async()=>{
+ const a=setup(),pending=a.isolated.showPrompt(a.parent,{title:'input',message:'question',defaultValue:''}),child=a.children[0];
+ child.emit('message',{type:'result',value:{canceled:false,value:'answer'}});assert.equal(a.enabled(),false);child.emit('close',0);
+ assert.deepEqual(await pending,{canceled:false,value:'answer'});assert.equal(a.enabled(),true);
+});
+test('prompt cancelled by lock discards an already-sent value',async()=>{
+ const a=setup(),guard=createNativeDialogGuard(a.isolated),pending=guard.showPrompt(a.parent,{title:'input',message:'question',defaultValue:''}),child=a.children[0];
+ child.emit('message',{type:'result',value:{canceled:false,value:'private'}});guard.lock();guard.unlock();child.emit('close',0);
+ assert.deepEqual(await pending,{canceled:true,value:undefined});assert.equal(guard.activeCount(),0);
+});

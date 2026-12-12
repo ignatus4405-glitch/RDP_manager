@@ -28,6 +28,7 @@ function createNativeDialogGuard(dialog) {
   }
   function showOpenDialog(window, options) { return run('showOpenDialog', window, options, {canceled:true,filePaths:[]}); }
   function showSaveDialog(window, options) { return run('showSaveDialog', window, options, {canceled:true,filePath:undefined}); }
-  return {lock, unlock, showMessageBox, showOpenDialog, showSaveDialog, isLocked:() => locked, activeCount:() => active};
+  function showPrompt(window, options) { return run('showPrompt', window, options, {canceled:true,value:undefined}); }
+  return {lock, unlock, showMessageBox, showOpenDialog, showSaveDialog, showPrompt, isLocked:() => locked, activeCount:() => active};
 }
 module.exports = {createNativeDialogGuard};

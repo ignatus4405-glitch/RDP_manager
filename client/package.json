@@ -52,6 +52,7 @@
       "isolated-dialog.js",
       "dialog-worker.js",
       "preload-lock.js",
+      "preload-web-prompt.js",
       "local-credentials.js",
       "ssh-session.js",
       "sftp-editor.js",

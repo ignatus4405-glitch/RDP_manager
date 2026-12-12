@@ -59,18 +59,26 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, all
   async function javascriptDialog(params,sessionId) {
     if (closed) return;
     pendingJs++;
-    const current=revision;let accept=false;
+    const current=revision;let accept=false,promptText;
     try {
-      if (enabled && !isLocked() && ['alert','confirm'].includes(params?.type) && typeof dialogs.showMessageBox === 'function') {
-        const isAlert=params.type==='alert';
-        const response=await dialogs.showMessageBox(window,{type:'question',title:'Сообщение веб-сайта',message:String(params.message || '').slice(0,4096) || 'Сообщение веб-сайта',buttons:isAlert?['OK']:['Отмена','OK'],defaultId:0,cancelId:0,noLink:true});
+      if (enabled && !isLocked() && params?.type === 'prompt' && typeof dialogs.showPrompt === 'function') {
+        const defaultValue=typeof params.defaultPrompt==='string'?params.defaultPrompt:'';
+        if (defaultValue.length>4096) { try { onUnsupported('prompt-too-long'); } catch {} }
+        else {
+          const response=await dialogs.showPrompt(window,{title:'Ввод на веб-сайте',message:String(params.message || '').slice(0,4096),defaultValue});
+          if (!closed && enabled && !isLocked() && current===revision && response?.canceled===false && typeof response.value==='string' && response.value.length<=4096) {accept=true;promptText=response.value;}
+        }
+      } else if (enabled && !isLocked() && ['alert','confirm','beforeunload'].includes(params?.type) && typeof dialogs.showMessageBox === 'function') {
+        const isAlert=params.type==='alert',leaving=params.type==='beforeunload';
+        const response=await dialogs.showMessageBox(window,{type:'question',title:leaving?'Покинуть страницу?':'Сообщение веб-сайта',message:String(params.message || '').slice(0,4096) || (leaving?'Изменения на странице могут быть не сохранены.':'Сообщение веб-сайта'),buttons:isAlert?['OK']:leaving?['Остаться','Покинуть']:['Отмена','OK'],defaultId:0,cancelId:0,noLink:true});
         accept=!closed && enabled && !isLocked() && current===revision && response?.response===(isAlert?0:1);
       } else if (params?.type==='prompt' || params?.type==='beforeunload') { try { onUnsupported(params.type); } catch {} }
     } catch (error) { if (!closed && !isLocked() && current===revision) fail(error); }
     try {
       if (!closed && debug.isAttached()) {
-        if (sessionId) await debug.sendCommand('Page.handleJavaScriptDialog',{accept},sessionId);
-        else await debug.sendCommand('Page.handleJavaScriptDialog',{accept});
+        const command=promptText===undefined?{accept}:{accept,promptText};
+        if (sessionId) await debug.sendCommand('Page.handleJavaScriptDialog',command,sessionId);
+        else await debug.sendCommand('Page.handleJavaScriptDialog',command);
       }
     } catch (error) { if (!closed && !isLocked() && current===revision) fail(error); }
     finally { pendingJs--; }

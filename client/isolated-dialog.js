@@ -13,12 +13,13 @@ function createIsolatedDialog({executable = process.execPath, spawnProcess = spa
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     if (method === 'showMessageBox') return Array.isArray(options?.buttons) && Number.isInteger(value.response) && value.response >= 0 && value.response < options.buttons.length && (value.checkboxChecked === undefined || typeof value.checkboxChecked === 'boolean');
     if (typeof value.canceled !== 'boolean') return false;
+    if (method === 'showPrompt') return value.canceled || (typeof value.value === 'string' && value.value.length <= 4096);
     if (method === 'showOpenDialog') return Array.isArray(value.filePaths) && value.filePaths.every(p => typeof p === 'string' && p.length > 0) && (value.canceled || value.filePaths.length > 0);
     return value.canceled ? value.filePath === undefined || typeof value.filePath === 'string' : typeof value.filePath === 'string' && value.filePath.length > 0;
   }
   function run(method, parent, options) {
     if (active || !parent || parent.isDestroyed()) return Promise.reject(new Error('Диалог недоступен.'));
-    if (!['showMessageBox', 'showOpenDialog', 'showSaveDialog'].includes(method)) return Promise.reject(new Error('Недопустимый диалог.'));
+    if (!['showMessageBox', 'showOpenDialog', 'showSaveDialog', 'showPrompt'].includes(method)) return Promise.reject(new Error('Недопустимый диалог.'));
     let wasEnabled = false, profile;
     try {
       profile = fs.mkdtempSync(path.join(os.tmpdir(), 'rdpm-dialog-'));
@@ -65,6 +66,6 @@ function createIsolatedDialog({executable = process.execPath, spawnProcess = spa
       } catch (error) { failure = error; if (child) cancel(); else finish(); }
     });
   }
-  return {showMessageBox:(w,o)=>run('showMessageBox',w,o), showOpenDialog:(w,o)=>run('showOpenDialog',w,o), showSaveDialog:(w,o)=>run('showSaveDialog',w,o), cancelAll};
+  return {showMessageBox:(w,o)=>run('showMessageBox',w,o), showOpenDialog:(w,o)=>run('showOpenDialog',w,o), showSaveDialog:(w,o)=>run('showSaveDialog',w,o), showPrompt:(w,o)=>run('showPrompt',w,o), cancelAll};
 }
 module.exports = {createIsolatedDialog};

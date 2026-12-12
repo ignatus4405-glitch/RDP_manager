@@ -97,3 +97,21 @@ test('unsupported web prompt is cancelled instead of accepting unverified input'
  const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.javascriptDialogOpening',{type:'prompt',message:'fixture'});await tick();
  assert.deepEqual(a.calls.at(-1),{name:'Page.handleJavaScriptDialog',args:{accept:false}});a.guard.close();
 });
+test('prompt forwards entered text only before lock and never returns stale text',async()=>{
+ for(const locked of [false,true]){
+  const a=fixture();let finish,changed=false;
+  const guard=createWebFileChooserPrototype({contents:a.contents,window:{},dialogs:{showOpenDialog:async()=>({canceled:true}),showPrompt:()=>new Promise(resolve=>{finish=resolve;})},isLocked:()=>changed});
+  await guard.start();a.debug.emit('message',{},'Page.javascriptDialogOpening',{type:'prompt',message:'fixture',defaultPrompt:'initial'});await tick();
+  if(locked){changed=true;guard.invalidate();}finish({canceled:false,value:'answer'});await tick();
+  assert.deepEqual(a.calls.at(-1),{name:'Page.handleJavaScriptDialog',args:locked?{accept:false}:{accept:true,promptText:'answer'}});guard.close();
+ }
+});
+test('beforeunload retains explicit user choice and rejects stale consent',async()=>{
+ for(const locked of [false,true]){
+  const a=fixture();let finish,changed=false,options;
+  const guard=createWebFileChooserPrototype({contents:a.contents,window:{},dialogs:{showOpenDialog:async()=>({canceled:true}),showMessageBox:(_w,o)=>{options=o;return new Promise(resolve=>{finish=resolve;});}},isLocked:()=>changed});
+  await guard.start();a.debug.emit('message',{},'Page.javascriptDialogOpening',{type:'beforeunload',message:''});await tick();
+  assert.equal(options.cancelId,0);if(locked){changed=true;guard.invalidate();}finish({response:1});await tick();
+  assert.deepEqual(a.calls.at(-1),{name:'Page.handleJavaScriptDialog',args:{accept:!locked}});guard.close();
+ }
+});
