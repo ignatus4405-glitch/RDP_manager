@@ -1,17 +1,21 @@
 'use strict';
 // Disposable Windows CI: real Chromium file input, DevTools interception and
-// actual file bytes in a WebContentsView. Picker results and lock are simulated;
-// this does not exercise a visible Windows dialog or cross-origin frames.
+// actual file bytes in a WebContentsView and an out-of-process iframe. A real
+// native chooser is cancelled by a simulated lock; no installed app is tested.
 const {app,BrowserWindow,WebContentsView}=require('electron');
 app.commandLine.appendSwitch('site-per-process');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict');
 const {createWebFileChooserPrototype}=require('../../web-file-chooser-prototype');
+const {createIsolatedDialog}=require('../../isolated-dialog');
+const {createNativeDialogGuard}=require('../../native-dialog-guard');
+const {spawn,execFile}=require('node:child_process'),{promisify}=require('node:util');
+const execute=promisify(execFile),dialogProbe=path.join(__dirname,'windows-dialog-visible.ps1');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-web-chooser-'));
 let stage='startup', events=[];
 const timeout=setTimeout(()=>{console.error('Web chooser prototype smoke timed out at '+stage+'; CDP events='+events.join(','));app.exit(1);},90000);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label){const until=Date.now()+15000;while(Date.now()<until){if(await fn())return;await delay(50);}throw Error('Timed out: '+label);}
-let win,view,guard,server;
+let win,view,guard,server,dialogChild;
 async function run(){
  assert.equal(process.platform,'win32');await app.whenReady();
  const filename=path.join(dir,'example.txt');fs.writeFileSync(filename,'fixture bytes');
@@ -48,7 +52,23 @@ async function run(){
  await waitFor(()=>frame.executeJavaScript("document.getElementById('child').files.length===1"),'cross-site selection');
  assert.equal(await frame.executeJavaScript("document.getElementById('child').files[0].text()"),'fixture bytes');
  assert.equal(requests,3);assert.deepEqual(errors,[]);
- console.log('Prototype: real Chromium chooser and cross-site renderer intercepted; simulated lock discarded pending selection');
+ // Exercise a visible, isolated Windows chooser triggered from the separate
+ // renderer, then cancel it as the lock controller would. No path is chosen.
+ await frame.executeJavaScript("document.getElementById('child').value=''");
+ const isolated=createIsolatedDialog({spawnProcess:(exe,args,options)=>{dialogChild=spawn(exe,args,options);return dialogChild;}});
+ const nativeGuard=createNativeDialogGuard(isolated);
+ dialogs.showOpenDialog=(parent,options)=>nativeGuard.showOpenDialog(parent,options);
+ stage='cross-site native picker';void frame.executeJavaScript("document.getElementById('child').click()",true).catch(error=>events.push('native-frame-click-error:'+error.message));
+ await waitFor(()=>!!dialogChild?.pid,'native dialog process');
+ const title='Выберите файлы для веб-сайта';
+ await waitFor(async()=>{try{await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',dialogProbe,'-ProcessId',String(dialogChild.pid),'-Title',title],{timeout:5000,windowsHide:true});return true;}catch{return false;}},'visible native web picker');
+ assert.equal(win.isEnabled(),false);locked=true;guard.invalidate();nativeGuard.lock();win.hide();
+ await waitFor(()=>dialogChild.exitCode!==null || dialogChild.signalCode!==null,'native picker terminated');
+ await waitFor(()=>!guard.isPending() && nativeGuard.activeCount()===0,'native picker cancelled');
+ assert.equal(win.isVisible(),false);assert.equal(await frame.executeJavaScript("document.getElementById('child').files.length"),0);
+ try{await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',dialogProbe,'-ProcessId',String(dialogChild.pid),'-Title',title],{timeout:5000,windowsHide:true});assert.fail('Native picker remained visible');}catch(error){if(error.code==='ERR_ASSERTION')throw error;}
+ assert.deepEqual(errors,[]);
+ console.log('Prototype: cross-process web file chooser visible and cancelled on simulated lock');
 }
-async function finish(code){clearTimeout(timeout);try{guard?.close();}catch{}try{server?.close();}catch{}try{if(view&&!view.webContents.isDestroyed())view.webContents.close();}catch{}try{win?.destroy();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}app.exit(code);}
+async function finish(code){clearTimeout(timeout);try{dialogChild?.kill();}catch{}try{guard?.close();}catch{}try{server?.close();}catch{}try{if(view&&!view.webContents.isDestroyed())view.webContents.close();}catch{}try{win?.destroy();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}app.exit(code);}
 run().then(()=>finish(0),error=>{console.error(error);console.error('Stage='+stage+'; CDP events='+events.join(','));void finish(1);});
