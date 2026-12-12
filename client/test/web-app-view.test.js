@@ -6,14 +6,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { X509Certificate } = require('node:crypto');
 const { createWebAppView } = require('../web-app-view');
-function setup() {
+function setup(createChooser = null) {
   const reports = [], views = [], sessions = [];
   class Contents extends EventEmitter {
-    constructor() { super(); this.url = ''; this.code = []; }
+    constructor() { super(); this.url = ''; this.code = []; this.loads=[]; }
     setWindowOpenHandler(handler) { this.openHandler = handler; }
     isDestroyed() { return !!this.destroyed; }
     close() { this.destroyed = true; }
-    loadURL(url) { this.url = url; return Promise.resolve(); }
+    loadURL(url) { this.url = url; this.loads.push(url); return Promise.resolve(); }
     getURL() { return this.url; }
     async executeJavaScriptInIsolatedWorld(id, scripts) { this.code.push({ id, scripts }); return true; }
   }
@@ -21,7 +21,7 @@ function setup() {
   const app = new EventEmitter(); const prompts = []; let answer = async () => ({ response: 0 });
   const electron = { app, dialog: { showMessageBox: async (_win, options) => { prompts.push(options); return answer(); } }, WebContentsView: View, session: { fromPartition(name) { const ses = new EventEmitter(); ses.name = name; ses.webRequest = { onBeforeRequest(cb) { ses.filter = cb; }, onErrorOccurred(cb) { ses.error = cb; }, onCompleted(cb) { ses.completed = cb; } }; ses.setPermissionRequestHandler = (cb) => { ses.permission = cb; }; ses.setPermissionCheckHandler = (cb) => { ses.check = cb; }; ses.clearStorageData = async () => { ses.cleared = true; }; sessions.push(ses); return ses; } } };
   const win = { isDestroyed: () => false, contentView: { addChildView() {}, removeChildView() {} }, getContentSize: () => [800, 600], webContents: { send(_name, data) { reports.push(data); } } };
-  return { manager: createWebAppView(() => win, electron), views, sessions, reports, app, prompts, setAnswer: (fn) => { answer = fn; } };
+  return { manager: createWebAppView(() => win, electron, electron.dialog, {createChooser}), views, sessions, reports, app, prompts, setAnswer: (fn) => { answer = fn; } };
 }
 const options = { url: 'https://example.com/login', username: 'user', password: 'secret', bounds: { x: 0, y: 50, width: 800, height: 550 } };
 test('embedded view is sandboxed and isolated; navigation and permissions restricted', async () => {
@@ -103,4 +103,21 @@ test('finishing reauthentication cannot reveal a web view hidden by idle lock', 
   manager.setLocked(false,'reauth');assert.equal(views[0].visible,false);
   assert.throws(()=>manager.open(options),/заблокировано/);
   manager.setLocked(false,'idle-lock');assert.equal(views[0].visible,true);manager.close();
+});
+
+test('experimental chooser gates site load and waits across lock before navigation',async()=>{
+ let finish,invalidated=0,closed=0;const chooser={start:()=>new Promise(resolve=>{finish=resolve;}),invalidate:()=>invalidated++,close:()=>closed++};
+ const {manager,views}=setup(()=>chooser);manager.open(options);const wc=views[0].webContents;
+ assert.deepEqual(wc.loads,['about:blank']);wc.emit('did-finish-load');await new Promise(setImmediate);assert.equal(wc.code.length,0);
+ manager.setLocked(true,'idle-lock');finish();await new Promise(setImmediate);assert.deepEqual(wc.loads,['about:blank']);assert.equal(invalidated,1);
+ manager.setLocked(false,'idle-lock');assert.deepEqual(wc.loads,['about:blank',options.url]);manager.close();assert.equal(closed,1);
+});
+test('experimental chooser failure closes view without navigating to site',async()=>{
+ let failure,closed=0;const chooser={start:async()=>{},invalidate:()=>{},close:()=>closed++};
+ const {manager,views,reports}=setup(args=>{failure=args.onFailure;return chooser;});manager.open(options);const wc=views[0].webContents;
+ failure(Error('detached'));await new Promise(setImmediate);assert.deepEqual(wc.loads,['about:blank']);assert.equal(wc.destroyed,true);assert.equal(closed,1);assert.match(reports.at(-1).message,/закрыта/);
+});
+test('closing during experimental bootstrap does not load a stale page',async()=>{
+ let finish;const chooser={start:()=>new Promise(resolve=>{finish=resolve;}),invalidate:()=>{},close:()=>{}};
+ const {manager,views}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);const wc=views[0].webContents;manager.close();finish();await new Promise(setImmediate);assert.deepEqual(wc.loads,['about:blank']);
 });

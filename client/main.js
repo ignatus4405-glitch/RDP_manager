@@ -35,9 +35,11 @@ const { createSshSession } = require('./ssh-session');
 const { createWebAppView } = require('./web-app-view');
 // Prototype uses a disposable process on Windows only in the explicit dev test.
 // Packaged clients retain existing dialogs until real Windows validation.
-const dialogBackend = process.platform === 'win32' && !app.isPackaged && process.env.RDP_MANAGER_TEST_IDLE_LOCK === '1' ? createIsolatedDialog() : dialog;
+const testWebLock = process.platform === 'win32' && !app.isPackaged && process.env.RDP_MANAGER_TEST_IDLE_LOCK === '1';
+const dialogBackend = testWebLock ? createIsolatedDialog() : dialog;
 const nativeDialogs = createNativeDialogGuard(dialogBackend);
-const webAppView = createWebAppView(() => mainWindow, undefined, nativeDialogs);
+const webChooser = testWebLock ? require('./web-file-chooser-prototype').createWebFileChooserPrototype : null;
+const webAppView = createWebAppView(() => mainWindow, undefined, nativeDialogs, {createChooser:webChooser});
 const localCredentials = createLocalCredentials({ safeStorage, directory: path.join(app.getPath('userData'), 'local-credentials') });
 const rememberedSessions = createRememberedSessionStore({ safeStorage, directory: path.join(app.getPath('userData'), 'remembered-sessions') });
 

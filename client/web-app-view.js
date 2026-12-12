@@ -2,7 +2,8 @@
 const { randomUUID, X509Certificate } = require('node:crypto');
 const { parseWebUrl, fillLogin } = require('./web-app-security');
 
-function createWebAppView(getWindow, electron = require('electron'), dialogs = electron.dialog) {
+function createWebAppView(getWindow, electron = require('electron'), dialogs = electron.dialog, {createChooser = null} = {}) {
+  if (createChooser !== null && typeof createChooser !== 'function') throw new TypeError('Invalid web chooser');
   const { WebContentsView, session, app } = electron;
   let active = null, locked = false;
   const lockOwners = new Set();
@@ -11,6 +12,7 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
     const state = active; active = null;
     if (!state) return;
     state.credentials = null;
+    try { state.chooser?.close(); } catch { /* Closing the view must still continue. */ }
     if (state.certificateHandler) app.removeListener('certificate-error', state.certificateHandler);
     if (!state.window.isDestroyed()) state.window.contentView.removeChildView(state.view);
     if (!state.view.webContents.isDestroyed()) state.view.webContents.close();
@@ -39,12 +41,13 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
     ses.on('will-download', (event) => event.preventDefault());
     ses.webRequest.onBeforeRequest((details, callback) => {
       if (details.resourceType === 'mainFrame') {
+        if (createChooser && active?.bootstrap && details.url === 'about:blank') return callback({ cancel: false });
         try { parseWebUrl(details.url); } catch { return callback({ cancel: true }); }
       }
       callback({ cancel: false });
     });
     const view = new WebContentsView({ webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
-    const state = { id: randomUUID(), window: win, view, session: ses, issue: null, certificateAccepted: false, navigation: 0, credentials: options.password && options.username ? { username: options.username, password: options.password, origin: url.origin } : null };
+    const state = { id: randomUUID(), window: win, view, session: ses, issue: null, certificateAccepted: false, navigation: 0, bootstrap: !!createChooser, chooser: null, chooserReady: false, pendingUrl: createChooser ? url.href : null, credentials: options.password && options.username ? { username: options.username, password: options.password, origin: url.origin } : null };
     active = state; win.contentView.addChildView(view);
     // Do not collect URLs, response bodies or console text: these may contain secrets.
     const resourceTypes = new Set(['script', 'stylesheet', 'xhr', 'fetch']);
@@ -97,7 +100,7 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
     wc.on('render-process-gone', () => issue('Процесс страницы завершился. Попробуйте обновить страницу.'));
     wc.on('console-message', (_event, details) => { if (details?.level === 'error' || details === 3) issue('Ошибка скрипта веб-приложения. Проверьте работу в обычном браузере.'); });
     wc.on('did-finish-load', async () => {
-      if (active !== state) return;
+      if (active !== state || state.bootstrap) return;
       if (locked) { state.credentials = null; return; }
       const creds = state.credentials; state.credentials = null;
       if (!creds) { if (!state.issue) report(state, 'Загрузка завершена. Если экран пуст, проверьте приложение в браузере.'); return; }
@@ -109,12 +112,32 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
       } catch { if (!state.issue) report(state, 'Не удалось заполнить форму; войдите вручную.'); }
     });
     wc.on('did-fail-load', (_event, code, _description, _url, mainFrame) => { if (mainFrame && code !== -3) { state.credentials = null; state.issue = null; issue('Не удалось загрузить страницу. Проверьте адрес и сертификат.'); } });
-    void wc.loadURL(url.href).catch(() => {});
+    if (createChooser) {
+      // This is restricted to an explicitly enabled, unpackaged Windows test.
+      // Never load the site until interception is installed, even on failure.
+      try {
+        state.chooser = createChooser({contents:wc,window:win,dialogs,isLocked:()=>locked,
+          onFailure:()=>{ if (active === state) { report(state,'Защита выбора файлов недоступна; веб-страница закрыта.'); close(state.id); } },
+          onUnsupported:()=>report(state,'Выбор папок в экспериментальном режиме недоступен.'),
+        });
+        Promise.resolve(wc.loadURL('about:blank')).then(async()=>{
+          if (active !== state) return;
+          await state.chooser.start();
+          if (active !== state) return;
+          state.bootstrap=false;state.chooserReady=true;loadPending(state);
+        }).catch(()=>{ if (active === state) { report(state,'Защита выбора файлов недоступна; веб-страница закрыта.'); close(state.id); } });
+      } catch (error) { close(state.id); throw error; }
+    } else void wc.loadURL(url.href).catch(() => {});
     return { id: state.id };
+  }
+  function loadPending(state) {
+    if (active !== state || locked || !state.chooserReady || !state.pendingUrl) return;
+    const target=state.pendingUrl;state.pendingUrl=null;
+    void state.view.webContents.loadURL(target).catch(() => {});
   }
   function action(id, command) {
     if (locked) return;
-    if (!active || active.id !== id) return;
+    if (!active || active.id !== id || active.bootstrap || active.pendingUrl) return;
     const wc = active.view.webContents;
     if (command === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (command === 'reload') { active.issue = null; report(active, 'Повторная загрузка…'); wc.reload(); }
@@ -126,8 +149,9 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
     if (value) lockOwners.add(owner); else lockOwners.delete(owner);
     locked = lockOwners.size !== 0;
     if (active) {
-      if (value) { active.navigation++; active.credentials = null; }
+      if (value) { active.navigation++; active.credentials = null; active.chooser?.invalidate(); }
       active.view.setVisible(!locked);
+      if (!locked) loadPending(active);
     }
   }
   return { open, close, bounds, action, setLocked };

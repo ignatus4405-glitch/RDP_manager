@@ -3,7 +3,7 @@ const {test}=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url');
 
 async function harness(manager=false, credentialGet=()=>null, options={}) {
-  const handlers=new Map(), events=new Map(), windows=[], recoveryCalls=[];
+  const handlers=new Map(), events=new Map(), windows=[], recoveryCalls=[], webChooserOptions=[];
   class Window extends EventEmitter {
     constructor(options){super();this.options=options;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};this.webContents.send=()=>{};windows.push(this);}
     loadFile(file){recoveryCalls.push('window-load');this.webContents.mainFrame.url=pathToFileURL(file).href;}
@@ -16,7 +16,7 @@ async function harness(manager=false, credentialGet=()=>null, options={}) {
   const stubs={
     './lock-recovery-service':{createLockRecoveryService:()=>{recoveryCalls.push('create');return {recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},arm:()=>{recoveryCalls.push('arm');return {armed:true,restoreAllowed:true};},close:()=>{recoveryCalls.push('close');return true;}};}},
     './lock-coordinator':{createLockCoordinator:()=>{recoveryCalls.push('coordinator');return {isLocked:()=>false,isActive:()=>false,noteSecurityEvent:()=>true,securityRevision:()=>0};}},
-    './web-app-view':{createWebAppView:generic}, './local-credentials':{createLocalCredentials:generic}, './remembered-session-store':{createRememberedSessionStore:()=>({get:credentialGet,put:()=>true,remove:()=>true,removeIfSession:()=>true})},
+    './web-app-view':{createWebAppView:(_get,_electron,_dialogs,config)=>{webChooserOptions.push(config);return {};}}, './web-file-chooser-prototype':{createWebFileChooserPrototype:()=>{}}, './local-credentials':{createLocalCredentials:generic}, './remembered-session-store':{createRememberedSessionStore:()=>({get:credentialGet,put:()=>true,remove:()=>true,removeIfSession:()=>true})},
     './rdp-file-writer':{createRdpFileWriter:generic}, './clipboard-file-source':{createClipboardFileSource:generic},
     './selected-file-source':{createSelectedFileSource:()=>({choose:async()=>[{id:'test-cap',name:'fixture',size:3}],read:async(id,offset,size)=>{if(id!=='test-cap')throw Error('invalid capability');return Buffer.from('abc').subarray(offset,offset+size);},reset:()=>{}})},
     './rdp-clipboard-receiver':{createClipboardReceiver:generic}, './clipboard-rich':{createRichClipboard:generic},
@@ -26,11 +26,11 @@ async function harness(manager=false, credentialGet=()=>null, options={}) {
   };
   const filename=path.join(__dirname,'../main.js');
   const load=name=>Object.hasOwn(stubs,name)?stubs[name]:name.startsWith('./')?require(path.join(path.dirname(filename),name)):require(name);
-  const fakeProcess={argv:manager?['electron','main','--server-manager']:['electron','main'],platform:'linux',env:options.idleTest?{RDP_MANAGER_TEST_IDLE_LOCK:'1'}:options.recoveryTest?{RDP_MANAGER_TEST_LOCK_RECOVERY:'1'}:{},resourcesPath:'/tmp'};
+  const fakeProcess={argv:manager?['electron','main','--server-manager']:['electron','main'],platform:options.platform || 'linux',env:options.idleTest?{RDP_MANAGER_TEST_IDLE_LOCK:'1'}:options.recoveryTest?{RDP_MANAGER_TEST_LOCK_RECOVERY:'1'}:{},resourcesPath:'/tmp'};
   const context=vm.createContext({require:load,__dirname:path.dirname(filename),process:fakeProcess,console,Buffer,URL,AbortSignal,setInterval:()=>0,clearInterval:()=>{},setImmediate});
   vm.runInContext(fs.readFileSync(filename,'utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
-  return {handlers,events,window:windows[0],app,recoveryCalls,setLocked:() => vm.runInContext('lockCoordinator = { isLocked: () => true }',context), setCoordinator:mock => { context.lockMock=mock; vm.runInContext('lockCoordinator = lockMock',context); }};
+  return {handlers,events,window:windows[0],app,recoveryCalls,webChooserOptions,setLocked:() => vm.runInContext('lockCoordinator = { isLocked: () => true }',context), setCoordinator:mock => { context.lockMock=mock; vm.runInContext('lockCoordinator = lockMock',context); }};
 }
 
 test('all registered invoke handlers reject foreign sender and subframe before their side effects',async()=>{
@@ -100,4 +100,10 @@ test('idle-lock test mode creates coordinator before window but is disabled in p
  const app=await harness(false,()=>null,{idleTest:true});assert.deepEqual(app.recoveryCalls.slice(0,4),['create','arm','coordinator','window-load']);
  const event={sender:app.window.webContents,senderFrame:app.window.webContents.mainFrame};assert.equal((await app.handlers.get('lock-recovery-status')(event)).lockEnabled,true);
  const packaged=await harness(false,()=>null,{idleTest:true,packaged:true});assert.deepEqual(packaged.recoveryCalls,['window-load']);
+});
+
+test('experimental web chooser can only activate in unpackaged Windows test mode',async()=>{
+ for(const [options,enabled] of [[{platform:'win32',idleTest:true},true],[{platform:'win32',idleTest:true,packaged:true},false],[{platform:'win32'},false],[{platform:'linux',idleTest:true},false]]) {
+  const a=await harness(false,()=>null,options);assert.equal(typeof a.webChooserOptions[0].createChooser==='function',enabled);
+ }
 });

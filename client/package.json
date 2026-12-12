@@ -58,6 +58,7 @@
       "sftp-operations.js",
       "sftp-properties.js",
       "web-app-view.js",
+      "web-file-chooser-prototype.js",
       "web-app-security.js",
       "preload.js",
       "preload-server-manager.js",

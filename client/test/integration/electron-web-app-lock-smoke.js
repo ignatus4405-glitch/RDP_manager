@@ -1,0 +1,63 @@
+'use strict';
+// Disposable Windows CI: real WebContentsView, guarded Windows file dialog,
+// lock coordinator and isolated lock window. Server auth and OS lock are
+// simulated; this does not test the packaged app or a physical OS lock.
+const {app,BrowserWindow,ipcMain}=require('electron');
+const {EventEmitter}=require('node:events');
+const fs=require('node:fs'),path=require('node:path'),https=require('node:https'),assert=require('node:assert/strict');
+const {spawn,execFile}=require('node:child_process'),{promisify}=require('node:util');
+const {createWebAppView}=require('../../web-app-view');
+const {createWebFileChooserPrototype}=require('../../web-file-chooser-prototype');
+const {createIsolatedDialog}=require('../../isolated-dialog');
+const {createNativeDialogGuard}=require('../../native-dialog-guard');
+const {createLockCoordinator}=require('../../lock-coordinator');
+const {registerLockIpc}=require('../../lock-ipc');
+const probe=path.join(__dirname,'windows-dialog-visible.ps1'),execute=promisify(execFile);
+const timeout=setTimeout(()=>{console.error('Integrated web lock smoke timed out');app.exit(1);},90000);
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function waitFor(fn,label,ms=20000){const end=Date.now()+ms;while(Date.now()<end){const value=await fn();if(value)return value;await delay(50);}throw Error('Timed out: '+label);}
+let main,server,view,webApp,child,controller;
+async function run(){
+ assert.equal(process.platform,'win32');await app.whenReady();
+ const fixtures=path.join(__dirname,'../../../server/test/fixtures');
+ server=https.createServer({cert:fs.readFileSync(path.join(fixtures,'rdp-test-cert.pem')),key:fs.readFileSync(path.join(fixtures,'rdp-test-key.pem'))},(_req,res)=>{res.setHeader('content-type','text/html');res.end('<input id="pick" type="file"><p>test</p>');});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ main=new BrowserWindow({width:640,height:480,show:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+ await main.loadURL('data:text/html,<html><body>manager fixture</body></html>');
+ const nativeGuard=createNativeDialogGuard(createIsolatedDialog({spawnProcess:(exe,args,options)=>{child=spawn(exe,args,options);return child;}}));
+ const dialogs={showMessageBox:async()=>({response:1}),showOpenDialog:(...args)=>nativeGuard.showOpenDialog(...args)};
+ webApp=createWebAppView(()=>main,undefined,dialogs,{createChooser:createWebFileChooserPrototype});
+ const sid='a'.repeat(43),user={id:1,username:'fixture',disabled:false,must_change_password:false};
+ const ok=data=>({ok:true,status:200,json:async()=>data});
+ const fetch=async(url,options={})=>{
+  if(url.endsWith('/api/me'))return ok({user,session_id:sid});
+  if(url.endsWith('/lock-settings'))return ok({idle_minutes:15});
+  if(url.endsWith('/reauth'))return JSON.parse(options.body).password==='correct'?ok({user,session_id:sid,token:'renewed'}):{ok:false,status:401};
+  throw Error('Unexpected route');
+ };
+ const monitor=new EventEmitter();monitor.getSystemIdleTime=()=>0;
+ const errors=[];
+ controller=createLockCoordinator({fetch,powerMonitor:monitor,BrowserWindow,getMainWindow:()=>main,webAppView:webApp,dialogGuard:nativeGuard,installToken:async()=>true,exitSession:async()=>false,onError:error=>errors.push(error.message)});
+ registerLockIpc({ipcMain,getCoordinator:()=>controller,requireClientWindow:()=>{throw Error('not used');}});
+ assert.equal(await controller.start('https://fixture.invalid','fixture-token'),true);
+ webApp.open({url:`https://127.0.0.1:${server.address().port}/`,username:'',password:'',bounds:{x:0,y:0,width:400,height:300}});
+ view=main.contentView.children.find(entry=>entry.webContents);assert.ok(view);
+ await waitFor(async()=>{try{return await view.webContents.executeJavaScript("!!document.getElementById('pick')");}catch{return false;}},'web page loaded',30000);
+ void view.webContents.executeJavaScript("document.getElementById('pick').click()",true).catch(()=>{});
+ await waitFor(()=>child?.pid,'native chooser process');
+ const title='Выберите файлы для веб-сайта';
+ await waitFor(async()=>{try{await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',probe,'-ProcessId',String(child.pid),'-Title',title],{timeout:5000,windowsHide:true});return true;}catch{return false;}},'native chooser visible');
+ monitor.emit('lock-screen');assert.equal(main.isVisible(),false);assert.equal(view.getVisible(),false);
+ await waitFor(()=>child.exitCode!==null||child.signalCode!==null,'native chooser exited');
+ const lock=await waitFor(()=>BrowserWindow.getAllWindows().find(w=>w!==main&&!w.isDestroyed()),'lock window');
+ await waitFor(()=>!lock.webContents.isLoadingMainFrame() && lock.webContents.getURL().startsWith('file:'),'lock document');
+ assert.deepEqual(await lock.webContents.executeJavaScript("window.lockWindow.verify('wrong')"),{ok:false,code:'invalid'});
+ assert.equal(view.webContents.isDestroyed(),false);
+ void lock.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
+ await waitFor(()=>!controller.isLocked() && main.isVisible(),'unlock');
+ assert.equal(view.getVisible(),true);assert.equal(view.webContents.isDestroyed(),false);
+ assert.equal(await view.webContents.executeJavaScript("document.getElementById('pick').files.length"),0);
+ assert.deepEqual(errors,[]);controller.stop();console.log('Integrated web view chooser cancelled during simulated lock; view survived password unlock');
+}
+async function finish(code){clearTimeout(timeout);try{child?.kill();}catch{}try{controller?.stop();}catch{}try{webApp?.close();}catch{}try{server?.close();}catch{}for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}app.exit(code);}
+run().then(()=>finish(0),error=>{console.error(error);void finish(1);});
