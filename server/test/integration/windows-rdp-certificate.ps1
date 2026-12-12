@@ -36,6 +36,9 @@ try {
     throw 'Real embedded RDP lock smoke failed'
   }
   Write-Host '::notice::Real embedded Windows RDP remained connected during Electron lock and unlock (source mode)'
+  # Closing a client can leave the Windows desktop disconnected, not logged off.
+  # Avoid contaminating subsequent CLIPRDR initialization with that desktop.
+  & (Join-Path $PSScriptRoot 'windows-rdp-logoff-fixture.ps1') -UserName $name
   foreach ($limit in @('100', '1')) {
     $env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB = $limit
     Write-Host "Testing actual RDP session with WebSocket message limit $limit MiB"
