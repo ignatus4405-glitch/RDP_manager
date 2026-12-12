@@ -27,9 +27,24 @@ async function run(){
  main=new BrowserWindow({width:640,height:480,show:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
  await main.loadURL('data:text/html,<html><body>manager fixture</body></html>');
  const nativeGuard=createNativeDialogGuard(createIsolatedDialog({spawnProcess:(exe,args,options)=>{child=spawn(exe,args,options);return child;}}));
- const dialogs={showMessageBox:(parent,options)=>['Сообщение веб-сайта','Покинуть страницу?'].includes(options.title)?nativeGuard.showMessageBox(parent,options):Promise.resolve({response:1}),showOpenDialog:(...args)=>nativeGuard.showOpenDialog(...args),showPrompt:(...args)=>nativeGuard.showPrompt(...args)};
- let simulatedBusy=false;
- webApp=createWebAppView(()=>main,undefined,dialogs,{createChooser:options=>{const guard=createWebFileChooserPrototype(options);return {...guard,isPending:()=>simulatedBusy || guard.isPending()};}});
+ const fixtureFile=path.join(dir,'fixture-upload.txt');fs.writeFileSync(fixtureFile,'fixture data');
+ let fixtureSelection=false,simulatedBusy=false,delayResponse=false,commandSent=false,actualReply=false,commandFailure=null,releaseResponse;
+ const responseGate=new Promise(resolve=>{releaseResponse=resolve;});
+ const dialogs={showMessageBox:(parent,options)=>['Сообщение веб-сайта','Покинуть страницу?'].includes(options.title)?nativeGuard.showMessageBox(parent,options):Promise.resolve({response:1}),showOpenDialog:(...args)=>fixtureSelection?Promise.resolve({canceled:false,filePaths:[fixtureFile]}):nativeGuard.showOpenDialog(...args),showPrompt:(...args)=>nativeGuard.showPrompt(...args)};
+ webApp=createWebAppView(()=>main,undefined,dialogs,{createChooser:options=>{
+  // Forward to the real Electron debugger. Only the JS promise response to
+  // the real fixture DOM command is held, after it has reached Chromium.
+  const wc=options.contents,debug=wc.debugger;
+  const wrapped={on:debug.on.bind(debug),removeListener:debug.removeListener.bind(debug),attach:debug.attach.bind(debug),detach:debug.detach.bind(debug),isAttached:debug.isAttached.bind(debug),
+   sendCommand(...args){
+    const actual=debug.sendCommand(...args);
+    if(!delayResponse || args[0]!=='DOM.setFileInputFiles') return actual;
+    commandSent=true;
+    return actual.then(async result=>{actualReply=true;await responseGate;return result;},async error=>{commandFailure=error;await responseGate;throw error;});
+   }};
+  const contents={debugger:wrapped,on:wc.on.bind(wc),removeListener:wc.removeListener.bind(wc)};
+  const guard=createWebFileChooserPrototype({...options,contents});return {...guard,isPending:()=>simulatedBusy || guard.isPending()};
+ }});
  const sid='a'.repeat(43),user={id:1,username:'fixture',disabled:false,must_change_password:false};
  const ok=data=>({ok:true,status:200,json:async()=>data});
  const fetch=async(url,options={})=>{
@@ -94,19 +109,26 @@ async function run(){
  void third.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'third unlock');
  assert.equal(view.webContents.isDestroyed(),false);assert.deepEqual(errors,[]);
- // Retain an already pending command even after its view has been closed.
- // The delayed response is simulated; the lock window and controller are real.
+ // Select a disposable fixture via a stubbed picker, dispatch the real CDP
+ // DOM command, and hold only its returned promise after Chromium responds.
  await view.webContents.executeJavaScript("window.onbeforeunload=null");
- simulatedBusy=true;webApp.close();assert.equal(webApp.hasPendingInteractions(),true);
+ fixtureSelection=true;delayResponse=true;
+ void view.webContents.executeJavaScript("document.getElementById('pick').click()",true).catch(()=>{});
+ await waitFor(()=>commandSent,'actual DOM command sent');
+ await waitFor(()=>actualReply || commandFailure,'actual DOM response');
+ if(commandFailure) throw commandFailure;
+ assert.equal(await view.webContents.executeJavaScript("document.getElementById('pick').files[0].text()"),'fixture data');
+ assert.equal(webApp.hasPendingInteractions(),true);webApp.close();assert.equal(webApp.hasPendingInteractions(),true);
  monitor.emit('lock-screen');
  const fourth=await waitFor(()=>BrowserWindow.getAllWindows().find(w=>w!==main&&!w.isDestroyed()),'fourth lock window');
  await waitFor(()=>!fourth.webContents.isLoadingMainFrame() && fourth.webContents.getURL().startsWith('file:'),'fourth lock document');
  assert.deepEqual(await fourth.webContents.executeJavaScript("window.lockWindow.verify('correct')"),{ok:false,code:'offline'});
- assert.equal(main.isVisible(),false);simulatedBusy=false;
+ assert.equal(main.isVisible(),false);releaseResponse();
+ await waitFor(()=>!webApp.hasPendingInteractions(),'real command promise settled');
  void fourth.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'fourth unlock');
  assert.equal(webApp.hasPendingInteractions(),false);assert.deepEqual(errors,[]);controller.stop();
- console.log('Integrated web dialogs and closed-view barrier survived simulated lock; Electron prompt unsupported');
+ console.log('Real DOM command with delayed response retains closed-view barrier across simulated lock');
 }
 async function finish(code){clearTimeout(timeout);try{child?.kill();}catch{}try{controller?.stop();}catch{}try{webApp?.close();}catch{}try{server?.close();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}app.exit(code);}
 run().then(()=>finish(0),error=>{console.error(error);void finish(1);});
