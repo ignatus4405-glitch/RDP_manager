@@ -9,7 +9,7 @@ const path = require('node:path'), assert = require('node:assert/strict');
 const {createIsolatedDialog} = require('../../isolated-dialog');
 const {createNativeDialogGuard} = require('../../native-dialog-guard');
 const execute = promisify(execFile), helper = path.join(__dirname, 'windows-dialog-visible.ps1');
-const deadline = setTimeout(() => { console.error('Dialog smoke timed out'); app.exit(1); }, 90000);
+const deadline = setTimeout(() => { console.error('Dialog smoke timed out'); app.exit(1); }, 120000);
 let parent, currentChild, childOutput='', visibilityError='';
 async function visible(pid,title) {
   try { await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',helper,'-ProcessId',String(pid),'-Title',title],{timeout:5000,windowsHide:true}); return true; }
@@ -25,6 +25,7 @@ async function run() {
     ['showOpenDialog',{title:'RDP Manager Test Open',properties:['openFile']}],
     ['showSaveDialog',{title:'RDP Manager Test Save',defaultPath:'example.txt'}],
     ['showMessageBox',{title:'RDP Manager Test Message',message:'Test',buttons:['Отмена','OK'],cancelId:0}],
+    ['showPrompt',{title:'Ввод на веб-сайте',message:'Test',defaultValue:'fixture value'}],
   ]) {
     guard.unlock(); childOutput=''; visibilityError=''; const pending=guard[method](parent,options), child=currentChild;
     assert.ok(child?.pid); let found=false;
@@ -36,6 +37,12 @@ async function run() {
     assert.equal(await visible(child.pid,options.title),false);
     if (method==='showMessageBox') assert.equal(result.response,0); else assert.equal(result.canceled,true);
   }
-  console.log('Windows native dialog process cancellation smoke passed');
+  guard.unlock();const pending=guard.showPrompt(parent,{title:'Ввод на веб-сайте',message:'Test',defaultValue:'fixture value'}), promptChild=currentChild;
+  await new Promise(r=>setTimeout(r,250));let found=false;
+  for(let n=0;n<15&&!found;n++){found=await visible(promptChild.pid,'Ввод на веб-сайте');if(!found)await new Promise(r=>setTimeout(r,350));}
+  assert.ok(found,'prompt window not visible');
+  await execute('powershell.exe',['-NoProfile','-NonInteractive','-STA','-File',path.join(__dirname,'windows-dialog-submit.ps1'),'-ProcessId',String(promptChild.pid),'-Title','Ввод на веб-сайте'],{timeout:10000,windowsHide:true});
+  assert.deepEqual(await pending,{canceled:false,value:'fixture value'});
+  console.log('Windows native dialog process cancellation and sandboxed prompt smoke passed');
 }
 run().then(()=>{clearTimeout(deadline);parent?.destroy();app.exit(0);},error=>{console.error(error);clearTimeout(deadline);currentChild?.kill();parent?.destroy();app.exit(1);});

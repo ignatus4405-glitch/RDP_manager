@@ -13,7 +13,7 @@ const {createNativeDialogGuard}=require('../../native-dialog-guard');
 const {createLockCoordinator}=require('../../lock-coordinator');
 const {createLockRecoveryGuard}=require('../../lock-recovery-guard');
 const {registerLockIpc}=require('../../lock-ipc');
-const probe=path.join(__dirname,'windows-dialog-visible.ps1'),submitPrompt=path.join(__dirname,'windows-dialog-submit.ps1'),execute=promisify(execFile);
+const probe=path.join(__dirname,'windows-dialog-visible.ps1'),execute=promisify(execFile);
 const timeout=setTimeout(()=>{console.error('Integrated web lock smoke timed out');app.exit(1);},120000);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label,ms=20000){const end=Date.now()+ms;while(Date.now()<end){const value=await fn();if(value)return value;await delay(50);}throw Error('Timed out: '+label);}
@@ -27,7 +27,7 @@ async function run(){
  main=new BrowserWindow({width:640,height:480,show:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
  await main.loadURL('data:text/html,<html><body>manager fixture</body></html>');
  const nativeGuard=createNativeDialogGuard(createIsolatedDialog({spawnProcess:(exe,args,options)=>{child=spawn(exe,args,options);return child;}}));
- const dialogs={showMessageBox:(parent,options)=>options.title==='Сообщение веб-сайта'?nativeGuard.showMessageBox(parent,options):Promise.resolve({response:1}),showOpenDialog:(...args)=>nativeGuard.showOpenDialog(...args),showPrompt:(...args)=>nativeGuard.showPrompt(...args)};
+ const dialogs={showMessageBox:(parent,options)=>['Сообщение веб-сайта','Покинуть страницу?'].includes(options.title)?nativeGuard.showMessageBox(parent,options):Promise.resolve({response:1}),showOpenDialog:(...args)=>nativeGuard.showOpenDialog(...args),showPrompt:(...args)=>nativeGuard.showPrompt(...args)};
  let simulatedBusy=false;
  webApp=createWebAppView(()=>main,undefined,dialogs,{createChooser:options=>{const guard=createWebFileChooserPrototype(options);return {...guard,isPending:()=>simulatedBusy || guard.isPending()};}});
  const sid='a'.repeat(43),user={id:1,username:'fixture',disabled:false,must_change_password:false};
@@ -78,23 +78,23 @@ async function run(){
  void second.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'second unlock');
  assert.equal(view.webContents.isDestroyed(),false);assert.deepEqual(errors,[]);
- // Real prompt uses the disposable sandboxed helper. Accept a prefilled value
- // with a Windows key event, then verify a second prompt is cancelled on lock.
- child=null;const promptValue=view.webContents.executeJavaScript("window.prompt('fixture input','fixture value')",true);
- await waitFor(()=>child?.pid,'web prompt process');const promptTitle='Ввод на веб-сайте';
- await waitFor(async()=>{try{await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',probe,'-ProcessId',String(child.pid),'-Title',promptTitle],{timeout:5000,windowsHide:true});return true;}catch{return false;}},'web prompt visible');
- await execute('powershell.exe',['-NoProfile','-NonInteractive','-STA','-File',submitPrompt,'-ProcessId',String(child.pid),'-Title',promptTitle],{timeout:10000,windowsHide:true});
- assert.equal(await promptValue,'fixture value');
- child=null;const cancelledPrompt=view.webContents.executeJavaScript("window.prompt('fixture input','private fixture')",true);
- await waitFor(()=>child?.pid,'second web prompt process');
- await waitFor(async()=>{try{await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',probe,'-ProcessId',String(child.pid),'-Title',promptTitle],{timeout:5000,windowsHide:true});return true;}catch{return false;}},'second web prompt visible');
- monitor.emit('lock-screen');await waitFor(()=>child.exitCode!==null||child.signalCode!==null,'web prompt closed');assert.equal(await cancelledPrompt,null);
+ // Electron's page-level prompt support is not assumed: detect and record
+ // whether Chromium actually dispatches it rather than claiming the mock test
+ // proves browser support. This fixture expects the current unsupported API.
+ const unsupported=await view.webContents.executeJavaScript("(()=>{try{window.prompt('fixture input','fixture value');return false;}catch(e){return e instanceof Error;}})()",true);
+ assert.equal(unsupported,true,'Electron prompt behavior changed; update this fixture');
+ // A real onbeforeunload question remains cancellable when the manager locks.
+ await view.webContents.executeJavaScript("window.onbeforeunload=e=>{e.preventDefault();e.returnValue='';return '';};true",true);
+ child=null;view.webContents.reload();
+ await waitFor(()=>child?.pid,'beforeunload process');const leavingTitle='Покинуть страницу?';
+ await waitFor(async()=>{try{await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',probe,'-ProcessId',String(child.pid),'-Title',leavingTitle],{timeout:5000,windowsHide:true});return true;}catch{return false;}},'beforeunload visible');
+ monitor.emit('lock-screen');await waitFor(()=>child.exitCode!==null||child.signalCode!==null,'beforeunload closed');
  const third=await waitFor(()=>BrowserWindow.getAllWindows().find(w=>w!==main&&!w.isDestroyed()),'third lock window');
  await waitFor(()=>!third.webContents.isLoadingMainFrame() && third.webContents.getURL().startsWith('file:'),'third lock document');
  void third.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'third unlock');
  assert.equal(view.webContents.isDestroyed(),false);assert.deepEqual(errors,[]);controller.stop();
- console.log('Integrated web chooser, confirmation and prompt survived simulated lock and unlock');
+ console.log('Integrated web chooser and beforeunload cancelled on simulated lock; Electron prompt unsupported');
 }
 async function finish(code){clearTimeout(timeout);try{child?.kill();}catch{}try{controller?.stop();}catch{}try{webApp?.close();}catch{}try{server?.close();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}app.exit(code);}
 run().then(()=>finish(0),error=>{console.error(error);void finish(1);});
