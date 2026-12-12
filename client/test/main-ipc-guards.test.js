@@ -18,6 +18,7 @@ async function harness(manager=false, credentialGet=()=>null, options={}) {
     './lock-coordinator':{createLockCoordinator:()=>{recoveryCalls.push('coordinator');return {isLocked:()=>false,isActive:()=>false,noteSecurityEvent:()=>true,securityRevision:()=>0};}},
     './web-app-view':{createWebAppView:generic}, './local-credentials':{createLocalCredentials:generic}, './remembered-session-store':{createRememberedSessionStore:()=>({get:credentialGet,put:()=>true,remove:()=>true,removeIfSession:()=>true})},
     './rdp-file-writer':{createRdpFileWriter:generic}, './clipboard-file-source':{createClipboardFileSource:generic},
+    './selected-file-source':{createSelectedFileSource:()=>({choose:async()=>[{id:'test-cap',name:'fixture',size:3}],read:async(id,offset,size)=>{if(id!=='test-cap')throw Error('invalid capability');return Buffer.from('abc').subarray(offset,offset+size);},reset:()=>{}})},
     './rdp-clipboard-receiver':{createClipboardReceiver:generic}, './clipboard-rich':{createRichClipboard:generic},
     './windows-virtual-clipboard':{createWindowsVirtualClipboard:generic}, './windows-layout-hook':{createWindowsLayoutHook:generic},
     './ssh-session':{createSshSession:generic}, './update-controller':{createUpdateController:()=>({check:()=>{},getState:()=>({phase:'idle'})})},
@@ -67,6 +68,16 @@ test('locked main frame cannot launch applications or access protected credentia
  }
  // Data-transfer channels are not blanket-blocked, to avoid breaking active RDP transfers.
  assert.equal(await handlers.get('clipboard-read')(event),'clipboard-test');
+});
+
+test('locked IPC permits only previously granted selected-file reads, not new selections',async()=>{
+ const {handlers,window,setLocked}=await harness(false);
+ const event={sender:window.webContents,senderFrame:window.webContents.mainFrame};
+ const [file]=await handlers.get('rdp-selected-files-choose')(event);assert.equal(file.id,'test-cap');
+ setLocked();
+ await assert.rejects(async()=>handlers.get('rdp-selected-files-choose')(event),/заблокировано/);
+ assert.equal((await handlers.get('rdp-selected-files-read')(event,file.id,1,2)).toString(),'bc');
+ await assert.rejects(async()=>handlers.get('rdp-selected-files-read')(event,'invalid',0,1),/invalid capability/);
 });
 
 test('a delayed credential response cannot cross a lock and unlock transition',async()=>{

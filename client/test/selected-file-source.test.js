@@ -22,3 +22,16 @@ test('a later selection does not invalidate a file already being transferred',as
  const {file}=await fixture(t),source=createSelectedFileSource({choosePaths:async()=>[file]});const [first]=await source.choose(),[second]=await source.choose();
  assert.notEqual(first.id,second.id);assert.equal((await source.read(first.id,0,3)).toString(),'abc');assert.equal((await source.read(second.id,0,3)).toString(),'abc');
 });
+test('session teardown cancels a read already waiting on the filesystem',async t=>{
+ const {file}=await fixture(t);let unblock,opened;
+ const waiting=new Promise(resolve=>{opened=resolve;});
+ const io={lstat:fs.lstat,open:async(...args)=>{
+  const handle=await fs.open(...args);
+  return {stat:()=>handle.stat(),close:()=>handle.close(),read:async(...readArgs)=>{
+   opened();await new Promise(resolve=>{unblock=resolve;});return handle.read(...readArgs);
+  }};
+ }};
+ const source=createSelectedFileSource({choosePaths:async()=>[file],io});const [item]=await source.choose();
+ const pending=source.read(item.id,0,3);await waiting;source.reset();unblock();
+ await assert.rejects(pending,/Сессия RDP завершена/);
+});
