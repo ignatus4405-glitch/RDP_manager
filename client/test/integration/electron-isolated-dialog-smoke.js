@@ -13,7 +13,7 @@ const deadline = setTimeout(() => { console.error('Dialog smoke timed out'); app
 let parent, currentChild, childOutput='', visibilityError='';
 async function visible(pid,title) {
   try { await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',helper,'-ProcessId',String(pid),'-Title',title],{timeout:5000,windowsHide:true}); return true; }
-  catch (error) { if (error.stderr) visibilityError = String(error.stderr).slice(-4000); return false; }
+  catch (error) { visibilityError = (String(error.stdout || '') + String(error.stderr || '')).slice(-4000); return false; }
 }
 async function run() {
   assert.equal(process.platform,'win32');
@@ -26,7 +26,7 @@ async function run() {
     ['showSaveDialog',{title:'RDP Manager Test Save',defaultPath:'example.txt'}],
     ['showMessageBox',{title:'RDP Manager Test Message',message:'Test',buttons:['Отмена','OK'],cancelId:0}],
   ]) {
-    guard.unlock(); const pending=guard[method](parent,options), child=currentChild;
+    guard.unlock(); childOutput=''; visibilityError=''; const pending=guard[method](parent,options), child=currentChild;
     assert.ok(child?.pid); let found=false;
     for (let n=0;n<15 && !found;n++) { found=await visible(child.pid,options.title); if(!found) await new Promise(r=>setTimeout(r,350)); }
     assert.ok(found,`${method}: native dialog did not become visible in helper; child exit=${child.exitCode} signal=${child.signalCode}; output=${childOutput}; visibility error=${visibilityError}`);
