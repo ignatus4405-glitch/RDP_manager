@@ -2,14 +2,14 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
 const {createWebFileChooserPrototype}=require('../web-file-chooser-prototype');
 const tick=()=>new Promise(setImmediate);
-function fixture(){
- const contents=new EventEmitter(),debug=contents.debugger=new EventEmitter(),calls=[],errors=[];
+function fixture(options={}){
+ const contents=new EventEmitter(),debug=contents.debugger=new EventEmitter(),calls=[],errors=[],dialogOptions=[];
  let attached=false,locked=false,finish;
  debug.attach=()=>{attached=true;};debug.detach=()=>{attached=false;};debug.isAttached=()=>attached;
  debug.sendCommand=async function(name,args,sessionId){if(arguments.length===3 && !sessionId)throw Error('Empty session id is not allowed');calls.push({name,args,...(sessionId ? {sessionId} : {})});if(name==='DOM.describeNode')return {node:{nodeName:'INPUT',attributes:['id','f','type','file']}};};
- const dialogs={showOpenDialog:()=>new Promise(resolve=>{finish=resolve;})};
- const guard=createWebFileChooserPrototype({contents,window:{},dialogs,isLocked:()=>locked,onFailure:e=>errors.push(e.message)});
- return {contents,debug,calls,errors,guard,lock:()=>{locked=true;guard.invalidate();},finish:files=>finish({canceled:false,filePaths:files})};
+ const dialogs={showOpenDialog:(_window,opts)=>{dialogOptions.push(opts);return new Promise(resolve=>{finish=resolve;});}};
+ const guard=createWebFileChooserPrototype({contents,window:{},dialogs,isLocked:()=>locked,allowDirectories:options.allowDirectories,onFailure:e=>errors.push(e.message)});
+ return {contents,debug,calls,errors,dialogOptions,guard,lock:()=>{locked=true;guard.invalidate();},finish:files=>finish({canceled:false,filePaths:files})};
 }
 test('intercepts a selection and forwards only chosen paths to the requested node',async()=>{
  const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:5,mode:'selectSingle'});await tick();a.finish(['/tmp/example']);await tick();
@@ -63,4 +63,15 @@ test('changing an input to a directory picker while the dialog is open discards 
  a.debug.sendCommand=async function(name,...args){if(name==='DOM.describeNode' && changed)return {node:{nodeName:'INPUT',attributes:['type','file','webkitdirectory','']}};return send.call(this,name,...args);};
  await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectSingle'});await tick();changed=true;a.finish(['/tmp/example']);await tick();
  assert.equal(a.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);a.guard.close();
+});
+
+test('opt-in directory chooser passes exactly one directory and discards a selection after lock',async()=>{
+ const a=fixture({allowDirectories:true}),send=a.debug.sendCommand;
+ a.debug.sendCommand=async function(name,...args){if(name==='DOM.describeNode')return {node:{nodeName:'INPUT',attributes:['type','file','webkitdirectory','']}};return send.call(this,name,...args);};
+ await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectMultiple'});await tick();assert.deepEqual(a.dialogOptions[0].properties,['openDirectory']);a.finish(['/tmp/example']);await tick();
+ assert.deepEqual(a.calls.at(-1),{name:'DOM.setFileInputFiles',args:{files:['/tmp/example'],backendNodeId:3}});a.guard.close();
+ const b=fixture({allowDirectories:true}),sendB=b.debug.sendCommand;
+ b.debug.sendCommand=async function(name,...args){if(name==='DOM.describeNode')return {node:{nodeName:'INPUT',attributes:['type','file','webkitdirectory','']}};return sendB.call(this,name,...args);};
+ await b.guard.start();b.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:4,mode:'selectMultiple'});await tick();b.lock();b.finish(['/tmp/example']);await tick();
+ assert.equal(b.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);b.guard.close();
 });

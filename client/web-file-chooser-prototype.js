@@ -3,7 +3,7 @@
 // Not connected to the application or packaged: in particular, cross-process
 // frames, browser/DevTools detach and in-flight DOM commands require further
 // investigation before this can serve as a lock boundary.
-function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onFailure = () => {}, onUnsupported = () => {}}) {
+function createWebFileChooserPrototype({contents, window, dialogs, isLocked, allowDirectories = false, onFailure = () => {}, onUnsupported = () => {}}) {
   if (!contents?.debugger || !window || typeof dialogs?.showOpenDialog !== 'function' || typeof isLocked !== 'function') throw new TypeError('Invalid chooser dependencies');
   const debug = contents.debugger;
   let enabled = false, closed = false, pending = false, revision = 0;
@@ -27,12 +27,13 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onF
       }
       const initial=await inspect();
       if (closed || !enabled || isLocked() || current !== revision) return;
-      if (initial.directory) { try { onUnsupported('directory'); } catch {} return; }
-      const result = await dialogs.showOpenDialog(window, {title:'Выберите файлы для веб-сайта',properties:params.mode === 'selectMultiple' ? ['openFile','multiSelections'] : ['openFile']});
+      if (initial.directory && allowDirectories !== true) { try { onUnsupported('directory'); } catch {} return; }
+      const properties=initial.directory ? ['openDirectory'] : params.mode === 'selectMultiple' ? ['openFile','multiSelections'] : ['openFile'];
+      const result = await dialogs.showOpenDialog(window, {title:'Выберите файлы для веб-сайта',properties});
       if (closed || !enabled || isLocked() || current !== revision || result?.canceled || !Array.isArray(result?.filePaths) || !result.filePaths.length || result.filePaths.some(p=>typeof p!=='string' || !p)) return;
-      if (params.mode === 'selectSingle' && result.filePaths.length !== 1) return;
+      if ((initial.directory || params.mode === 'selectSingle') && result.filePaths.length !== 1) return;
       const latest=await inspect();
-      if (closed || !enabled || isLocked() || current !== revision || latest.directory || latest.multiple !== initial.multiple || latest.accept !== initial.accept) return;
+      if (closed || !enabled || isLocked() || current !== revision || latest.directory !== initial.directory || latest.multiple !== initial.multiple || latest.accept !== initial.accept) return;
       const command={files:result.filePaths,backendNodeId:params.backendNodeId};
       if (sessionId) await debug.sendCommand('DOM.setFileInputFiles',command,sessionId);
       else await debug.sendCommand('DOM.setFileInputFiles',command);
