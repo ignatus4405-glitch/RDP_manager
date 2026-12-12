@@ -1,7 +1,7 @@
 # Disposable CI only: submit the prefilled value in the test prompt.
 param([int]$ProcessId, [string]$Title)
 $ErrorActionPreference='Stop'
-if (-not $env:CI -or -not $env:RUNNER_TEMP -or $Title -ne 'Ввод на веб-сайте') { throw 'Disposable fixture required' }
+if (-not $env:CI -or -not $env:RUNNER_TEMP -or $Title -ne (-join @(0x412,0x432,0x43e,0x434,0x20,0x43d,0x430,0x20,0x432,0x435,0x431,0x2d,0x441,0x430,0x439,0x442,0x435 | ForEach-Object {[char]$_}))) { throw 'Disposable fixture required' }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
