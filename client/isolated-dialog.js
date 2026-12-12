@@ -3,6 +3,8 @@
 // terminates the process and waits for its exit; it never reports a selection
 // received after cancellation. Not enabled in packaged builds.
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const {spawn} = require('node:child_process');
 function createIsolatedDialog({executable = process.execPath, spawnProcess = spawn, worker = path.join(__dirname, 'dialog-worker.js'), env = process.env, killTimeoutMs = 3000} = {}) {
   let active = null;
@@ -17,14 +19,18 @@ function createIsolatedDialog({executable = process.execPath, spawnProcess = spa
   function run(method, parent, options) {
     if (active || !parent || parent.isDestroyed()) return Promise.reject(new Error('Диалог недоступен.'));
     if (!['showMessageBox', 'showOpenDialog', 'showSaveDialog'].includes(method)) return Promise.reject(new Error('Недопустимый диалог.'));
-    let wasEnabled = false;
+    let wasEnabled = false, profile;
     try {
+      profile = fs.mkdtempSync(path.join(os.tmpdir(), 'rdpm-dialog-'));
       wasEnabled = parent.isEnabled();
       if (wasEnabled) parent.setEnabled(false);
-    } catch { return Promise.reject(new Error('Не удалось защитить окно диалога.')); }
+    } catch {
+      if (profile) { try { fs.rmSync(profile, {recursive:true,force:true}); } catch {} }
+      return Promise.reject(new Error('Не удалось защитить окно диалога.'));
+    }
     return new Promise((resolve, reject) => {
       let child, cancelled = false, result = null, failure = null, killTimer = null, completed = false;
-      const childEnv = {...env}; delete childEnv.ELECTRON_RUN_AS_NODE;
+      const childEnv = {...env, RDP_MANAGER_DIALOG_PROFILE:profile}; delete childEnv.ELECTRON_RUN_AS_NODE;
       const entry = {cancel}; active = entry;
       function cancel() {
         cancelled = true;
@@ -36,6 +42,7 @@ function createIsolatedDialog({executable = process.execPath, spawnProcess = spa
         if (killTimer) clearTimeout(killTimer);
         parent.removeListener('closed', cancel);
         if (active === entry) active = null;
+        try { fs.rmSync(profile, {recursive:true,force:true}); } catch { /* A crash can also leave a temporary profile; it contains no session tokens. */ }
         try { if (wasEnabled && !parent.isDestroyed()) parent.setEnabled(true); } catch { failure ||= new Error('Не удалось восстановить окно.'); }
         if (cancelled) return reject(new Error('Диалог отменён.'));
         if (failure || !result) return reject(failure || new Error('Диалог не вернул результат.'));

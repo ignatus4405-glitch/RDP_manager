@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
+const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events'),fs=require('node:fs');
 const {createIsolatedDialog}=require('../isolated-dialog'),{createNativeDialogGuard}=require('../native-dialog-guard');
 function setup(){
  const children=[],parent=new EventEmitter();let enabled=true;
@@ -10,9 +10,9 @@ function setup(){
 }
 test('dialog uses dedicated process and waits for its exit before revealing result',async()=>{
  const a=setup(),result=a.isolated.showOpenDialog(a.parent,{title:'open'}),child=a.children[0];
- assert.equal(a.enabled(),false);assert.deepEqual(child.args[1],['worker.js']);assert.equal(child.args[2].env.ELECTRON_RUN_AS_NODE,undefined);assert.equal(child.request.method,'showOpenDialog');
+ assert.equal(a.enabled(),false);assert.deepEqual(child.args[1],['worker.js']);assert.equal(child.args[2].env.ELECTRON_RUN_AS_NODE,undefined); const profile=child.args[2].env.RDP_MANAGER_DIALOG_PROFILE; assert.equal(fs.existsSync(profile),true);assert.equal(child.request.method,'showOpenDialog');
  let settled=false;result.finally(()=>{settled=true;});child.emit('message',{type:'result',value:{canceled:false,filePaths:['C:\\file.txt']}});await new Promise(setImmediate);assert.equal(settled,false);
- child.emit('exit',0);assert.equal(settled,false);child.emit('close',0);assert.deepEqual(await result,{canceled:false,filePaths:['C:\\file.txt']});assert.equal(a.enabled(),true);
+ child.emit('exit',0);assert.equal(settled,false);child.emit('close',0);assert.deepEqual(await result,{canceled:false,filePaths:['C:\\file.txt']});assert.equal(a.enabled(),true);assert.equal(fs.existsSync(profile),false);
 });
 test('lock kills pending process, waits for exit and discards any result',async()=>{
  const a=setup(),guard=createNativeDialogGuard(a.isolated),result=guard.showSaveDialog(a.parent,{}),child=a.children[0];
