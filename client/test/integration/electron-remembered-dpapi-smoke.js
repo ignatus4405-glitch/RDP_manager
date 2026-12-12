@@ -15,7 +15,8 @@ const timeout = setTimeout(() => { console.error('DPAPI smoke timed out'); app.e
 async function worker() {
   assert.equal(process.platform, 'win32');
   assert.ok(directory && (mode === 'write' || mode === 'read'));
-  const profile=path.join(directory,'profile-'+mode); fs.mkdirSync(profile,{recursive:true});
+  // Both launches must use the same app profile, just as the installed client does.
+  const profile=path.join(directory,'profile'); fs.mkdirSync(profile,{recursive:true});
   app.setPath('userData',profile);
   app.setPath('sessionData',profile);
   await app.whenReady();
