@@ -21,6 +21,9 @@ async function run(){
  const dialogs={showOpenDialog:async()=>{requests++;if(blocked)return new Promise(resolve=>{finish=resolve;});return {canceled:false,filePaths:[filename]};}};
  view.webContents.debugger.on('message',(_event,method)=>{if(method==='Page.fileChooserOpened')events.push(method);});
  guard=createWebFileChooserPrototype({contents:view.webContents,window:win,dialogs,isLocked:()=>locked,onFailure:error=>errors.push(error.message)});
+ // Chromium needs a live renderer before Page.enable; blank is trusted and
+ // no untrusted site is loaded until interception is ready.
+ stage='bootstrap blank';await view.webContents.loadURL('about:blank');
  stage='start debugger';await guard.start();
  stage='load page';await view.webContents.loadURL('data:text/html,<input id="f" type="file"><p>Chooser fixture</p>');
  stage='first click';void view.webContents.executeJavaScript("document.getElementById('f').click()",true).catch(error=>events.push('click-error:'+error.message));
