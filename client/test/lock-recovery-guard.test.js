@@ -57,3 +57,26 @@ test('unbound crash markers are preserved; active guard cannot switch identity',
  const second=create(dir,20,'b');second.arm();assert.equal(second.bindIdentity(identity),true);assert.equal(second.bindIdentity({...identity,userId:8}),false);
  assert.equal(second.clearStaleAfterPassword(identity),false);assert.equal(fs.readdirSync(dir).length,2);
 });
+
+test('a live process marker survives cleanup; after forced termination cleanup requires matching identity', {timeout:20000}, async t=>{
+ const {spawn}=require('node:child_process');
+ const {once}=require('node:events');
+ const dir=setup(t),modulePath=path.join(__dirname,'../lock-recovery-guard.js');
+ const code=`const {createLockRecoveryGuard}=require(process.argv[1]);
+ const guard=createLockRecoveryGuard({directory:process.argv[2]});
+ if (!guard.arm().armed || !guard.bindIdentity(${JSON.stringify(identity)})) process.exit(2);
+ process.send({ready:true,pid:process.pid}); setInterval(()=>{},1000);`;
+ const child=spawn(process.execPath,['-e',code,modulePath,dir],{stdio:['ignore','ignore','pipe','ipc'],env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
+ t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();});
+ const ready=await Promise.race([once(child,'message').then(([message])=>message),once(child,'exit').then(()=>{throw Error('child exited before arming');})]);
+ assert.equal(ready.ready,true);assert.equal(ready.pid,child.pid);
+ const guard=createLockRecoveryGuard({directory:dir,mayCleanStale:()=>true,mayRelease:()=>true});
+ assert.deepEqual(guard.arm(),{armed:true,restoreAllowed:false});assert.equal(guard.bindIdentity(identity),true);
+ assert.equal(guard.clearStaleAfterPassword(identity),false,'a live process must never be cleaned');
+ assert.equal(fs.readdirSync(dir).length,2);
+ const stopped=once(child,'close');assert.equal(child.kill(),true);await stopped;
+ assert.equal(guard.clearStaleAfterPassword({...identity,userId:6,username:'other'}),false);
+ assert.equal(fs.readdirSync(dir).length,2);
+ assert.equal(guard.clearStaleAfterPassword(identity),true);assert.equal(fs.readdirSync(dir).length,1);
+ assert.equal(guard.release(),true);
+});
