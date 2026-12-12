@@ -9,7 +9,7 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onF
   let enabled = false, closed = false, pending = false, revision = 0;
   const fail = error => { try { onFailure(error); } catch {} };
   function invalidate() { revision++; }
-  async function choose(params) {
+  async function choose(params, sessionId) {
     if (!enabled || closed || pending || isLocked() || !Number.isSafeInteger(params?.backendNodeId) || params.backendNodeId <= 0 || !['selectSingle','selectMultiple'].includes(params.mode)) return;
     pending = true;
     const current = revision;
@@ -17,13 +17,31 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onF
       const result = await dialogs.showOpenDialog(window, {title:'Выберите файлы для веб-сайта',properties:params.mode === 'selectMultiple' ? ['openFile','multiSelections'] : ['openFile']});
       if (closed || !enabled || isLocked() || current !== revision || result?.canceled || !Array.isArray(result?.filePaths) || !result.filePaths.length || result.filePaths.some(p=>typeof p!=='string' || !p)) return;
       if (params.mode === 'selectSingle' && result.filePaths.length !== 1) return;
-      await debug.sendCommand('DOM.setFileInputFiles',{files:result.filePaths,backendNodeId:params.backendNodeId});
+      await debug.sendCommand('DOM.setFileInputFiles',{files:result.filePaths,backendNodeId:params.backendNodeId},sessionId);
     } catch (error) { if (!closed && !isLocked() && current === revision) fail(error); }
     finally { pending = false; }
   }
-  function message(_event,method,params) { if (method === 'Page.fileChooserOpened') void choose(params); }
+  // Auto-attached out-of-process frames remain paused until their own target
+  // has interception installed. Errors leave the target paused, not unguarded.
+  async function attachTarget(params) {
+    const id=params?.sessionId;
+    if (typeof id !== 'string' || !id || closed) return;
+    try {
+      if (params.targetInfo?.type === 'iframe') {
+        await debug.sendCommand('Page.enable',{},id);
+        await debug.sendCommand('Page.setInterceptFileChooserDialog',{enabled:true},id);
+        await debug.sendCommand('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true},id);
+      }
+      if (!closed) await debug.sendCommand('Runtime.runIfWaitingForDebugger',{},id);
+    } catch (error) { if (!closed) fail(error); }
+  }
+  function message(_event,method,params,sessionId) {
+    if (method === 'Page.fileChooserOpened') void choose(params,sessionId);
+    else if (method === 'Target.attachedToTarget') void attachTarget(params);
+    else if (method === 'Target.detachedFromTarget') invalidate();
+  }
   function detached() { if (closed) return; enabled = false; invalidate(); fail(new Error('Web chooser debugger detached')); }
-  function navigation(_event,_url,isInPlace,isMainFrame) { if (isMainFrame && !isInPlace) invalidate(); }
+  function navigation(_event,_url,isInPlace) { if (!isInPlace) invalidate(); }
   async function start() {
     if (closed || enabled) throw new Error('Chooser already started or closed');
     debug.on('message',message);debug.on('detach',detached);contents.on('did-start-navigation',navigation);
@@ -33,6 +51,8 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onF
       await debug.sendCommand('Page.setInterceptFileChooserDialog',{enabled:true});
       if (closed || !debug.isAttached()) throw new Error('Chooser debugger unavailable');
       enabled=true;
+      await debug.sendCommand('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
+      if (closed || !debug.isAttached()) throw new Error('Chooser debugger unavailable');
     } catch (error) { close(); throw error; }
   }
   function close() {

@@ -6,7 +6,7 @@ function fixture(){
  const contents=new EventEmitter(),debug=contents.debugger=new EventEmitter(),calls=[],errors=[];
  let attached=false,locked=false,finish;
  debug.attach=()=>{attached=true;};debug.detach=()=>{attached=false;};debug.isAttached=()=>attached;
- debug.sendCommand=async(name,args)=>{calls.push({name,args});};
+ debug.sendCommand=async(name,args,sessionId)=>{calls.push({name,args,...(sessionId ? {sessionId} : {})});};
  const dialogs={showOpenDialog:()=>new Promise(resolve=>{finish=resolve;})};
  const guard=createWebFileChooserPrototype({contents,window:{},dialogs,isLocked:()=>locked,onFailure:e=>errors.push(e.message)});
  return {contents,debug,calls,errors,guard,lock:()=>{locked=true;guard.invalidate();},finish:files=>finish({canceled:false,filePaths:files})};
@@ -29,4 +29,11 @@ test('unknown chooser modes and invalid nodes fail closed; unexpected detach is 
 });
 test('failed instrumentation cannot leave debugger attached',async()=>{
  const a=fixture();a.debug.sendCommand=async()=>{throw Error('no CDP');};await assert.rejects(a.guard.start(),/no CDP/);assert.equal(a.debug.isAttached(),false);
+});
+
+test('out-of-process frames are paused until their own interceptor is ready',async()=>{
+ const a=fixture();await a.guard.start();a.debug.emit('message',{},'Target.attachedToTarget',{sessionId:'child',targetInfo:{type:'iframe'}});await tick();
+ assert.deepEqual(a.calls.filter(c=>c.sessionId==='child').map(c=>c.name),['Page.enable','Page.setInterceptFileChooserDialog','Target.setAutoAttach','Runtime.runIfWaitingForDebugger']);
+ a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:8,mode:'selectSingle'},'child');a.finish(['/tmp/example']);await tick();
+ assert.deepEqual(a.calls.at(-1),{name:'DOM.setFileInputFiles',args:{files:['/tmp/example'],backendNodeId:8},sessionId:'child'});a.guard.close();
 });
