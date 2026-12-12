@@ -57,3 +57,10 @@ test('a lock during node inspection cannot open a picker',async()=>{
  await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectSingle'});a.lock();finishDescribe({node:{nodeName:'INPUT',attributes:['type','file']}});await tick();
  assert.equal(a.guard.isPending(),false);assert.equal(a.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);a.guard.close();
 });
+
+test('changing an input to a directory picker while the dialog is open discards the result',async()=>{
+ const a=fixture(),send=a.debug.sendCommand;let changed=false;
+ a.debug.sendCommand=async function(name,...args){if(name==='DOM.describeNode' && changed)return {node:{nodeName:'INPUT',attributes:['type','file','webkitdirectory','']}};return send.call(this,name,...args);};
+ await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectSingle'});await tick();changed=true;a.finish(['/tmp/example']);await tick();
+ assert.equal(a.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);a.guard.close();
+});
