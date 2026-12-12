@@ -17,7 +17,9 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onF
       const result = await dialogs.showOpenDialog(window, {title:'Выберите файлы для веб-сайта',properties:params.mode === 'selectMultiple' ? ['openFile','multiSelections'] : ['openFile']});
       if (closed || !enabled || isLocked() || current !== revision || result?.canceled || !Array.isArray(result?.filePaths) || !result.filePaths.length || result.filePaths.some(p=>typeof p!=='string' || !p)) return;
       if (params.mode === 'selectSingle' && result.filePaths.length !== 1) return;
-      await debug.sendCommand('DOM.setFileInputFiles',{files:result.filePaths,backendNodeId:params.backendNodeId},sessionId);
+      const command={files:result.filePaths,backendNodeId:params.backendNodeId};
+      if (sessionId) await debug.sendCommand('DOM.setFileInputFiles',command,sessionId);
+      else await debug.sendCommand('DOM.setFileInputFiles',command);
     } catch (error) { if (!closed && !isLocked() && current === revision) fail(error); }
     finally { pending = false; }
   }
