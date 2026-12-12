@@ -108,7 +108,9 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, all
     if (closed) return;
     closed=true;enabled=false;invalidate();
     debug.removeListener('message',message);debug.removeListener('detach',detached);contents.removeListener('did-start-navigation',navigation);
-    if (debug.isAttached()) { try { debug.detach(); } catch {} }
+    // Propagate teardown failure: callers must keep the lock barrier closed
+    // when it is unknown whether interception was removed successfully.
+    if (debug.isAttached()) debug.detach();
   }
   return {start,close,invalidate,isPending:()=>pending || pendingJs > 0};
 }

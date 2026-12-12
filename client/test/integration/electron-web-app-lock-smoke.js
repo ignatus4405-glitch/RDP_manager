@@ -93,8 +93,20 @@ async function run(){
  await waitFor(()=>!third.webContents.isLoadingMainFrame() && third.webContents.getURL().startsWith('file:'),'third lock document');
  void third.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'third unlock');
- assert.equal(view.webContents.isDestroyed(),false);assert.deepEqual(errors,[]);controller.stop();
- console.log('Integrated web chooser and beforeunload cancelled on simulated lock; Electron prompt unsupported');
+ assert.equal(view.webContents.isDestroyed(),false);assert.deepEqual(errors,[]);
+ // Retain an already pending command even after its view has been closed.
+ // The delayed response is simulated; the lock window and controller are real.
+ await view.webContents.executeJavaScript("window.onbeforeunload=null");
+ simulatedBusy=true;webApp.close();assert.equal(webApp.hasPendingInteractions(),true);
+ monitor.emit('lock-screen');
+ const fourth=await waitFor(()=>BrowserWindow.getAllWindows().find(w=>w!==main&&!w.isDestroyed()),'fourth lock window');
+ await waitFor(()=>!fourth.webContents.isLoadingMainFrame() && fourth.webContents.getURL().startsWith('file:'),'fourth lock document');
+ assert.deepEqual(await fourth.webContents.executeJavaScript("window.lockWindow.verify('correct')"),{ok:false,code:'offline'});
+ assert.equal(main.isVisible(),false);simulatedBusy=false;
+ void fourth.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
+ await waitFor(()=>!controller.isLocked() && main.isVisible(),'fourth unlock');
+ assert.equal(webApp.hasPendingInteractions(),false);assert.deepEqual(errors,[]);controller.stop();
+ console.log('Integrated web dialogs and closed-view barrier survived simulated lock; Electron prompt unsupported');
 }
 async function finish(code){clearTimeout(timeout);try{child?.kill();}catch{}try{controller?.stop();}catch{}try{webApp?.close();}catch{}try{server?.close();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}app.exit(code);}
 run().then(()=>finish(0),error=>{console.error(error);void finish(1);});

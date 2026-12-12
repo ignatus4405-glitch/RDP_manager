@@ -126,5 +126,21 @@ test('experimental web view reports pending chooser work and fails closed on err
  let pending=true,throws=false;const chooser={start:async()=>{},invalidate:()=>{},close:()=>{},isPending:()=>{if(throws)throw Error('unavailable');return pending;}};
  const {manager}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);
  assert.equal(manager.hasPendingInteractions(),true);pending=false;assert.equal(manager.hasPendingInteractions(),false);throws=true;assert.equal(manager.hasPendingInteractions(),true);
- manager.close();assert.equal(manager.hasPendingInteractions(),false);
+ manager.close();assert.equal(manager.hasPendingInteractions(),true);throws=false;assert.equal(manager.hasPendingInteractions(),false);
+});
+
+
+test('pending work from closed and replaced views remains a lock barrier until settled',async()=>{
+ const choosers=[];
+ const {manager}=setup(()=>{const item={pending:true,start:async()=>{},invalidate:()=>{},close:()=>{},isPending(){return this.pending;}};choosers.push(item);return item;});
+ const first=manager.open(options);await new Promise(setImmediate);manager.open(options);await new Promise(setImmediate);
+ choosers[1].pending=false;assert.equal(manager.hasPendingInteractions(),true);
+ manager.close(first.id);assert.equal(manager.hasPendingInteractions(),true); // stale id cannot remove current or old barrier
+ manager.close();assert.equal(manager.hasPendingInteractions(),true);
+ choosers[0].pending=false;assert.equal(manager.hasPendingInteractions(),false);
+});
+test('a failed chooser teardown keeps the barrier even if it reports no pending work',async()=>{
+ const chooser={start:async()=>{},invalidate:()=>{},close(){throw Error('detach failed');},isPending:()=>false};
+ const {manager}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);manager.close();
+ assert.equal(manager.hasPendingInteractions(),true);
 });

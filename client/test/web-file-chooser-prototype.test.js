@@ -115,3 +115,8 @@ test('beforeunload retains explicit user choice and rejects stale consent',async
   assert.deepEqual(a.calls.at(-1),{name:'Page.handleJavaScriptDialog',args:{accept:!locked}});guard.close();
  }
 });
+
+test('debugger detach errors are reported to the owner',async()=>{
+ const a=fixture();await a.guard.start();a.debug.detach=()=>{throw Error('detach failed');};
+ assert.throws(()=>a.guard.close(),/detach failed/);
+});

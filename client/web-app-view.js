@@ -7,12 +7,19 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
   const { WebContentsView, session, app } = electron;
   let active = null, locked = false;
   const lockOwners = new Set();
+  // Closing/replacing a view does not settle an already-sent CDP command.
+  // Retain its guard until it reports that all work has actually finished.
+  const retiredChoosers = new Set();
+  let chooserCloseFailed = false;
   function close(id) {
     if (id && active?.id !== id) return;
     const state = active; active = null;
     if (!state) return;
     state.credentials = null;
-    try { state.chooser?.close(); } catch { /* Closing the view must still continue. */ }
+    if (state.chooser) {
+      retiredChoosers.add(state.chooser);
+      try { state.chooser.close(); } catch { chooserCloseFailed = true; }
+    }
     if (state.certificateHandler) app.removeListener('certificate-error', state.certificateHandler);
     if (!state.window.isDestroyed()) state.window.contentView.removeChildView(state.view);
     if (!state.view.webContents.isDestroyed()) state.view.webContents.close();
@@ -158,8 +165,18 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
   // Keep the lock screen up until it has settled. This does not cancel an
   // already-dispatched Chromium command or prove when its side effects occur.
   function hasPendingInteractions() {
-    if (!active?.chooser) return false;
-    try { return active.chooser.isPending() !== false; } catch { return true; }
+    let pending = chooserCloseFailed;
+    for (const chooser of retiredChoosers) {
+      try {
+        if (chooser.isPending() === false) retiredChoosers.delete(chooser);
+        else pending = true;
+      } catch { pending = true; }
+    }
+    if (active?.chooser) {
+      try { if (active.chooser.isPending() !== false) pending = true; }
+      catch { pending = true; }
+    }
+    return pending;
   }
   return { open, close, bounds, action, setLocked, hasPendingInteractions };
 }
