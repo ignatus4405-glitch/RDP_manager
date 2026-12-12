@@ -42,3 +42,12 @@ test('certificate rejection diagnostics distinguish known reasons without exposi
   for(const [reason,expected] of Object.entries(examples)) {const f=fixture({decision:'reject',reason});await assert.rejects(verifyRdpCertificate(f.args),expected);assert.equal(f.calls.length,1);assert.equal(f.prompts.length,0);}
   for(const reason of ['secret-from-server','toString',null]) {const f=fixture({decision:'reject',reason});await assert.rejects(verifyRdpCertificate(f.args),error=>!error.message.includes('secret-from-server') && /Не удалось проверить/.test(error.message));}
 });
+test('asynchronous confirmation must explicitly approve and cannot outlive the connection attempt',async()=>{
+  let decide;const f=fixture();f.args.prompt=()=>new Promise(resolve=>{decide=resolve;});
+  const pending=verifyRdpCertificate(f.args);await new Promise(setImmediate);f.leave();decide(true);
+  assert.equal(await pending,false);assert.equal(f.calls.length,1);
+  for (const answer of [false,undefined,'yes',1]) {
+    const x=fixture();x.args.prompt=async()=>answer;
+    await assert.rejects(verifyRdpCertificate(x.args),/не подтверждён/);assert.equal(x.calls.length,1);
+  }
+});

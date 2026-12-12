@@ -53,7 +53,7 @@ test('SFTP context menus select a right-clicked file and perform actual actions'
     createLink: async (...args) => { links.push(args); return { ok: true }; },
     pasteFiles: async (...args) => { pastes.push(args); return { ok: true, count: 1 }; },
   };
-  const window = { innerWidth: 800, innerHeight: 600, addEventListener() {}, confirm: () => confirmClose, rdpManager: { ssh, writeClipboard: async (text) => { copied = text; } } };
+  const window = { innerWidth: 800, innerHeight: 600, addEventListener() {}, confirmAction: async () => confirmClose, rdpManager: { ssh, writeClipboard: async (text) => { copied = text; } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/ssh.js'), 'utf8'), { window, document, console, Date, Number, String, Uint8Array });
   window.openEmbeddedSsh({ type: 'sftp', name: 'Test', address: 'example', username: 'user' });
   elements.sshForm.emit('submit'); await tick(); onEvent({ id: 'session', type: 'ready' }); await tick();
@@ -65,7 +65,11 @@ test('SFTP context menus select a right-clicked file and perform actual actions'
   row.emit('contextmenu', { clientX: 10, clientY: 10 }); const names = menu.children.find((node) => node.className === 'sftp-submenu-wrap' && label(node.children[0]) === 'Имена файлов'); names.children[0].click(); names.children[1].children.find((item) => label(item) === 'Имя без расширения').click(); await tick(); assert.equal(copied, 'photo');
   row.emit('contextmenu', { clientX: 10, clientY: 10 }); menu.children.find((button) => label(button) === 'Изменить файл').click(); await tick();
   assert.equal(elements.sftpEditorDialog.open, true); assert.equal(elements.sftpEditorText.value, 'original');
-  elements.sftpEditorText.value = 'edited'; elements.sftpEditorText.emit('input'); elements.sftpEditorClose.click(); assert.equal(elements.sftpEditorDialog.open, true);
+  elements.sftpEditorText.value = 'edited'; elements.sftpEditorText.emit('input'); elements.sftpEditorClose.click(); assert.equal(elements.sftpEditorDialog.open, true); await tick();
+  let approve; confirmClose = new Promise(resolve => { approve = resolve; }); elements.sftpEditorClose.click();
+  elements.sftpEditorText.value = 'edited later'; approve(true); await tick();
+  assert.equal(elements.sftpEditorDialog.open, true); assert.equal(elements.sftpEditorText.value, 'edited later');
+  elements.sftpEditorText.value = 'edited';
   elements.sftpEditorSave.click(); await tick(); assert.deepEqual(saves[0], ['session', 'edit-token', 'edited']); assert.equal(elements.sftpEditorDialog.open, false);
 
   row.emit('contextmenu', { clientX: 10, clientY: 10 });

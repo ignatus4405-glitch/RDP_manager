@@ -7,7 +7,7 @@ const { evaluateRdpSocket } = require('./rdp-certificate-socket');
 // connection record and call inspect again on the actual relay socket.
 function createRdpCertificateTrust({ pins, confirmations, evaluate = evaluateRdpSocket }) {
   if (!pins || !confirmations || typeof evaluate !== 'function') throw new TypeError('Trust dependencies required');
-  function inspect({ socket, userId, tokenVersion, connectionId, host, port, ip }) {
+  function inspect({ socket, userId, tokenVersion, sessionId, connectionId, host, port, ip }) {
     const target = normalizeRdpEndpoint(host, port);
     const previous = pins.lookup(userId, connectionId);
     const result = evaluate({ socket, ...target, pin: previous });
@@ -18,15 +18,15 @@ function createRdpCertificateTrust({ pins, confirmations, evaluate = evaluateRdp
     if (result.decision !== 'confirm' && result.reason !== 'certificate_changed' && result.reason !== 'target_changed') return result;
     const candidate = previous ? evaluate({socket, ...target, pin: null}) : result;
     if (candidate.decision !== 'accept' && candidate.decision !== 'confirm') return candidate;
-    const challenge = confirmations.issue({ userId, tokenVersion, connectionId, ...target, fingerprint:candidate.fingerprint, previous, ip });
+    const challenge = confirmations.issue({ userId, tokenVersion, sessionId, connectionId, ...target, fingerprint:candidate.fingerprint, previous, ip });
     if (!challenge) return { decision: 'reject', reason: 'confirmation_capacity' };
     return { decision: 'confirm', reason: previous ? result.reason : 'self_signed', fingerprint:candidate.fingerprint,
       previousFingerprint: previous?.fingerprint || null, previousHost: previous?.host || null,
       previousPort: previous?.port || null, host:target.host, port:target.port, challenge };
   }
-  function confirm({ challenge, userId, tokenVersion, connectionId, host, port, ip }) {
+  function confirm({ challenge, userId, tokenVersion, sessionId, connectionId, host, port, ip }) {
     // Consume even on a bad or changed target; old approval cannot be retried.
-    const record = confirmations.consume(challenge, { userId, tokenVersion, connectionId, ip });
+    const record = confirmations.consume(challenge, { userId, tokenVersion, sessionId, connectionId, ip });
     if (!record) return { ok:false, reason:'challenge_invalid' };
     let target;
     try { target = normalizeRdpEndpoint(host, port); } catch { return {ok:false, reason:'target_changed'}; }

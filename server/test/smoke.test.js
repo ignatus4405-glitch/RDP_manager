@@ -52,7 +52,7 @@ test('server smoke: health → login → CRUD → защита доступа', 
     process.execPath,
     ['--disable-warning=ExperimentalWarning', path.join(__dirname, '..', 'src', 'index.js')],
     {
-      env: { ...process.env, RDP_MANAGER_ADMIN_PASSWORD: 'unique-smoke-admin-password', RDP_MANAGER_PORT: String(port), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dataDir, RDP_MANAGER_LOG_DIR: path.join(dataDir, 'logs') },
+      env: { ...process.env, RDP_MANAGER_ADMIN_PASSWORD: 'unique-smoke-admin-password', RDP_MANAGER_SECRET: 'smoke-session-test-secret', RDP_MANAGER_PORT: String(port), RDP_MANAGER_HOST: '127.0.0.1', RDP_MANAGER_DATA: dataDir, RDP_MANAGER_LOG_DIR: path.join(dataDir, 'logs') },
       stdio: ['ignore', 'pipe', 'pipe'],
     }
   );
@@ -262,6 +262,38 @@ test('server smoke: health → login → CRUD → защита доступа', 
   const rdpTicket = (await ticketResponse.json()).ticket;
   assert.match(rdpTicket, /^[A-Za-z0-9_-]{43}$/);
   await get('/api/health?ticket=' + encodeURIComponent(rdpTicket));
+  // Future session-bound tokens are exercised directly, without enabling the
+  // new login protocol. Revocation from another DB connection is detected by
+  // the gateway's periodic check and does not close a different session.
+  const sessionDb = new DatabaseSync(path.join(dataDir, 'rdp-manager.db'));
+  sessionDb.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON');
+  const sessionStore = require('../src/auth-session-store').createAuthSessionStore(sessionDb);
+  const sessionUser = sessionDb.prepare("SELECT id, token_version FROM users WHERE username='admin'").get();
+  const boundA = sessionStore.create(sessionUser.id, sessionUser.token_version, Date.now() + 60000);
+  const boundB = sessionStore.create(sessionUser.id, sessionUser.token_version, Date.now() + 60000);
+  function boundToken(session) {
+    const crypto = require('node:crypto');
+    const now = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(JSON.stringify({alg:'HS256',typ:'JWT'})).toString('base64url');
+    const body = Buffer.from(JSON.stringify({sub:sessionUser.id, ver:sessionUser.token_version, sid:session.id, iat:now, exp:now+900})).toString('base64url');
+    return `${header}.${body}.${crypto.createHmac('sha256', 'smoke-session-test-secret').update(`${header}.${body}`).digest('base64url')}`;
+  }
+  const tokenA = boundToken(boundA), tokenB = boundToken(boundB);
+  assert.equal((await get('/api/me', tokenA)).status, 200);
+  const issueBoundTicket = async tok => (await (await post('/api/rdp/ticket', {connection_id:connection.id}, tok)).json()).ticket;
+  const pendingA = await issueBoundTicket(tokenA);
+  const ticketA = await issueBoundTicket(tokenA), ticketB = await issueBoundTicket(tokenB);
+  const boundSocketA = new WebSocket(`ws://127.0.0.1:${port}/ws/rdp?ticket=${ticketA}`);
+  const boundSocketB = new WebSocket(`ws://127.0.0.1:${port}/ws/rdp?ticket=${ticketB}`);
+  await Promise.all([boundSocketA, boundSocketB].map(socket => new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); })));
+  const closedA = new Promise(resolve => boundSocketA.once('close', resolve));
+  assert.equal(sessionStore.revoke(sessionUser.id, boundA.id), true);
+  assert.equal((await get('/api/me', tokenA)).status, 401);
+  assert.equal((await get('/api/me', tokenB)).status, 200);
+  assert.equal(await tryOrigin(pendingA, 'file://'), 401);
+  await Promise.race([closedA, new Promise((_, reject) => setTimeout(() => reject(new Error('session revocation did not close RDP socket')), 8000))]);
+  assert.equal(boundSocketB.readyState, WebSocket.OPEN);
+  boundSocketB.close(); sessionStore.revokeAll(sessionUser.id); sessionDb.close();
   // Password change must revoke the old token and close an existing gateway socket.
   const rdpSocket = new WebSocket(`ws://127.0.0.1:${port}/ws/rdp?ticket=${rdpTicket}`);
   await new Promise((resolve, reject) => { rdpSocket.once('open', resolve); rdpSocket.once('error', reject); });

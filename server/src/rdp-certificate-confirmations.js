@@ -12,7 +12,7 @@ function createCertificateConfirmations({ ttl = 60000, capacity = 256, now = Dat
   function clean(time) {
     for (const [token, record] of entries) if (record.expiresAt <= time) entries.delete(token);
   }
-  function issue({ userId, tokenVersion, connectionId, host, port, fingerprint, previous, ip }) {
+  function issue({ userId, tokenVersion, sessionId, connectionId, host, port, fingerprint, previous, ip }) {
     if (!Number.isSafeInteger(userId) || userId < 1 || !Number.isSafeInteger(tokenVersion) || tokenVersion < 0 ||
         !Number.isSafeInteger(connectionId) || connectionId < 1 || typeof host !== 'string' || !host || host.length > 253 ||
         !Number.isInteger(port) || port < 1 || port > 65535 || typeof ip !== 'string' || !ip || ip.length > 128) throw new TypeError('Invalid challenge binding');
@@ -30,16 +30,16 @@ function createCertificateConfirmations({ ttl = 60000, capacity = 256, now = Dat
     if (entries.size >= capacity) return null;
     let token;
     do { token = randomBytes(32).toString('base64url'); } while (entries.has(token));
-    entries.set(token, { userId, tokenVersion, connectionId, host, port, fingerprint: current, previous: expected, ip, expiresAt: time + ttl });
+    entries.set(token, { userId, tokenVersion, sessionId: sessionId ?? null, connectionId, host, port, fingerprint: current, previous: expected, ip, expiresAt: time + ttl });
     return token;
   }
-  function consume(token, { userId, tokenVersion, connectionId, ip }) {
+  function consume(token, { userId, tokenVersion, sessionId, connectionId, ip }) {
     if (typeof token !== 'string' || token.length > 128) return null;
     const entry = entries.get(token);
     if (!entry) return null;
     // Even a binding mismatch consumes the challenge to prevent retries.
     entries.delete(token);
-    if (entry.expiresAt <= now() || entry.userId !== userId || entry.tokenVersion !== tokenVersion || entry.connectionId !== connectionId || entry.ip !== ip) return null;
+    if (entry.expiresAt <= now() || entry.userId !== userId || entry.tokenVersion !== tokenVersion || entry.sessionId !== (sessionId ?? null) || entry.connectionId !== connectionId || entry.ip !== ip) return null;
     const { ip: _ip, expiresAt: _expiresAt, ...result } = entry;
     return result;
   }

@@ -66,6 +66,24 @@ function currentCaller(req, res, admin = false) {
   return true;
 }
 
+// Managed sessions are opt-in until clients can handle refresh and logout.
+// Never send a long-lived refresh credential on a direct network HTTP link.
+// HTTP sessions have no refresh secret exposed to the client. Their short
+// access token still expires, but existing RDP sockets keep their session until
+// explicit revocation or the bounded absolute session expiry.
+function newManagedSession(user, req) {
+  const secure = secureSecretTransport(req);
+  const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  // Store only a coarse, fixed label; never persist the raw User-Agent.
+  const agent = String(req.headers['user-agent'] || '');
+  const platform = /Windows NT/i.test(agent) ? 'Windows' : /Android/i.test(agent) ? 'Android' : /iPhone|iPad/i.test(agent) ? 'iOS' : /Macintosh/i.test(agent) ? 'macOS' : /Linux/i.test(agent) ? 'Linux' : 'Неизвестно';
+  const clientLabel = /Electron\//i.test(agent) ? `Приложение · ${platform}` : `Клиент · ${platform}`;
+  const session = require('./auth-session-runtime').sessions.create(user.id, user.token_version, expiresAt, {peerIp:req.socket.remoteAddress || '', clientLabel});
+  if (!session) return null;
+  return { token:signToken({sub:user.id, ver:user.token_version, sid:session.id}), session_id:session.id,
+    expires_at:session.expiresAt, ...(secure && !user.must_change_password ? { refresh_token:session.refresh } : {}) };
+}
+
 /* ============ Авторизация ============ */
 
 router.post('/login', asyncRoute(async (req, res) => {
@@ -88,10 +106,13 @@ router.post('/login', asyncRoute(async (req, res) => {
       console.warn('[auth] Неудачная попытка входа.');
       return res.status(401).json({ error: 'Неверный логин или пароль' });
     }
-    const token = signToken({ sub: current.id, username: current.username, role: current.role, ver: current.token_version });
+    res.set('Cache-Control', 'no-store');
+    const managed = req.body?.managed_session === true ? newManagedSession(current, req) : null;
+    if (req.body?.managed_session === true && !managed) return res.status(503).json({error:'Достигнут предел сеансов или учётная запись изменилась.'});
+    const token = managed?.token || signToken({ sub: current.id, username: current.username, role: current.role, ver: current.token_version });
     success = true;
     recordLoginAttempt('success', username, req.socket.remoteAddress);
-    return res.json({ token, user: publicUser(current) });
+    return res.json({ token, user: publicUser(current), ...(managed || {}) });
   } finally { finish(success); }
 }));
 
@@ -147,20 +168,159 @@ router.get('/connection-journal', requireAuth, requireAdmin, (req, res) => {
   res.set('Cache-Control', 'no-store'); return res.json(connectionJournal.list(filters));
 });
 
-// Logout revokes all tokens and local RDP sessions for this user. It is
-// available even while an initial password change is required.
-router.post('/auth/logout', requireAuth, (req, res) => {
-  const result = db.prepare("UPDATE users SET token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ?").run(req.user.id, req.user.tokenVersion);
-  if (!result.changes) return res.status(401).json({ error: 'Требуется авторизация' });
-  authEvents.emit('revoked', req.user.id);
+// Reauthenticate an existing managed session after an access token expired.
+// The session id is not a credential: password, account state, version, and
+// session ownership are all checked. It does not restore revoked sessions or
+// expose a refresh secret on an unencrypted network connection.
+router.post('/auth/reauth', asyncRoute(async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  return res.json({ ok: true });
+  const username = clean(req.body?.username, 100);
+  const password = req.body?.password;
+  const sessionId = req.body?.session_id;
+  const ip = req.socket.remoteAddress || 'unknown';
+  const finish = loginLimiter.reserve(ip, username);
+  if (!finish) { recordLoginAttempt('blocked', username, ip); res.set('Retry-After', '60'); return res.status(429).json({error:'Слишком много попыток. Повторите позже.'}); }
+  let success = null;
+  try {
+    if (!username || typeof password !== 'string' || !password || password.length > 1024 || typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(sessionId)) {
+      success = false; recordLoginAttempt('failed', username, ip);
+      return res.status(401).json({error:'Не удалось подтвердить сеанс.'});
+    }
+    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+    const valid = await passwords.verify(password, user?.password_hash || DUMMY);
+    const {sessions} = require('./auth-session-runtime');
+    let current, allowed = false;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      current = user && db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+      allowed = !!(valid && current && !current.disabled && !current.must_change_password &&
+        current.password_hash === user.password_hash && current.token_version === user.token_version &&
+        sessions.valid(current.id, current.token_version, sessionId));
+      db.exec('COMMIT');
+    } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+    if (!allowed) { success = false; recordLoginAttempt('failed', username, ip); return res.status(401).json({error:'Не удалось подтвердить сеанс.'}); }
+    success = true; recordLoginAttempt('success', username, ip);
+    return res.json({token:signToken({sub:current.id, ver:current.token_version, sid:sessionId}), session_id:sessionId, user:publicUser(current)});
+  } finally { finish(success); }
+}));
+
+// Refresh uses a one-time secret and only direct HTTPS or local loopback.
+// A lost refresh response requires login again; retrying the old secret fails.
+router.post('/auth/refresh', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!secureSecretTransport(req)) return res.status(403).json({error:'Обновление сеанса требует HTTPS или локального подключения.'});
+  const result = require('./auth-session-runtime').sessions.rotate(req.body?.refresh_token);
+  if (!result) return res.status(401).json({error:'Сеанс недействителен. Войдите снова.'});
+  return res.json({token:signToken({sub:result.userId, ver:result.tokenVersion, sid:result.id}),
+    session_id:result.id, expires_at:result.expiresAt, refresh_token:result.refresh});
 });
+
+router.get('/auth/sessions', requireAuth, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const sessions = require('./auth-session-runtime').sessions.list(req.user.id).map(row => ({...row, current:row.id === req.user.sessionId}));
+  return res.json({sessions, legacy_current:!req.user.sessionId});
+});
+// Recheck the caller under the same write lock as the mutation. Without it,
+// another process could revoke this session between requireAuth and the write.
+function sessionMutation(req, res, mutate) {
+  res.set('Cache-Control', 'no-store');
+  db.exec('BEGIN IMMEDIATE');
+  let result;
+  try {
+    if (!currentCaller(req, res)) { db.exec('ROLLBACK'); return; }
+    result = mutate();
+    db.exec('COMMIT');
+  } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+  if (result.event) authEvents.emit(...result.event);
+  return res.status(result.status || 200).json(result.body || {ok:true});
+}
+router.post('/auth/sessions/revoke', requireAuth, (req, res) => {
+  // Initialize schema before opening the write transaction.
+  const { sessions } = require('./auth-session-runtime');
+  return sessionMutation(req, res, () => {
+    const id = req.body?.session_id;
+    if (!sessions.revoke(req.user.id, id)) return {status:404, body:{error:'Сеанс не найден.'}};
+    return {event:['session-revoked', req.user.id, id]};
+  });
+});
+
+// Legacy tokens have no individual identity, so their logout keeps its old
+// global semantics. Managed sessions revoke only the calling session.
+router.post('/auth/logout', requireAuth, (req, res) => {
+  const sessions = req.user.sessionId ? require('./auth-session-runtime').sessions : null;
+  return sessionMutation(req, res, () => {
+    if (sessions) {
+      if (!sessions.revoke(req.user.id, req.user.sessionId)) return {status:401, body:{error:'Требуется авторизация'}};
+      return {event:['session-revoked', req.user.id, req.user.sessionId]};
+    }
+    const result = db.prepare("UPDATE users SET token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ?").run(req.user.id, req.user.tokenVersion);
+    if (!result.changes) return {status:401, body:{error:'Требуется авторизация'}};
+    return {event:['revoked', req.user.id]};
+  });
+});
+router.post('/auth/logout-all', requireAuth, (req, res) => sessionMutation(req, res, () => {
+  const result = db.prepare("UPDATE users SET token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ?").run(req.user.id, req.user.tokenVersion);
+  if (!result.changes) return {status:401, body:{error:'Требуется авторизация'}};
+  return {event:['revoked', req.user.id]};
+}));
+
+// Configuration is read by authenticated clients; only admins can change it.
+// A valid value always keeps locking enabled and is shared via the server DB.
+router.get('/security/lock-settings', requireAuth, (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({idle_minutes:db.prepare('SELECT idle_lock_minutes FROM security_settings WHERE id = 1').get().idle_lock_minutes});
+});
+router.put('/security/lock-settings', requireAuth, requireAdmin, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const minutes = req.body?.idle_minutes;
+  if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1440) return res.status(400).json({error:'Укажите целое число минут от 1 до 1440.'});
+  // Protect against concurrent revocation of an admin session in another process.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!currentCaller(req, res, true)) { db.exec('ROLLBACK'); return; }
+    db.prepare('UPDATE security_settings SET idle_lock_minutes = ? WHERE id = 1').run(minutes);
+    db.exec('COMMIT');
+  } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+  return res.json({idle_minutes:minutes});
+});
+
+// Reauthentication never extends or replaces a session. A stale or revoked
+// token cannot unlock, including when it is revoked during async scrypt.
+// Failed/blocked reauthentication shares the login limiter and login alert
+// journal so administrators can see those failed password attempts too.
+router.post('/auth/unlock', requireAuth, asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const password = req.body?.password;
+  const ip = req.socket.remoteAddress || 'unknown';
+  const finish = loginLimiter.reserve(ip, req.user.username);
+  if (!finish) { recordLoginAttempt('blocked', req.user.username, ip); res.set('Retry-After', '60'); return res.status(429).json({error:'Слишком много попыток. Повторите позже.'}); }
+  let success = null;
+  try {
+    if (typeof password !== 'string' || !password || password.length > 1024) {
+      success = false; recordLoginAttempt('failed', req.user.username, ip);
+      return res.status(403).json({error:'Неверный пароль.', code:'INVALID_PASSWORD'});
+    }
+    const user = db.prepare('SELECT password_hash, disabled, token_version FROM users WHERE id = ?').get(req.user.id);
+    const valid = await passwords.verify(password, user?.password_hash || DUMMY);
+    db.exec('BEGIN IMMEDIATE');
+    let current;
+    try {
+      if (!currentCaller(req, res)) { db.exec('ROLLBACK'); return; }
+      current = db.prepare('SELECT password_hash, disabled, token_version FROM users WHERE id = ?').get(req.user.id);
+      db.exec('COMMIT');
+    } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+    if (!current || current.disabled || current.token_version !== req.user.tokenVersion || current.password_hash !== user?.password_hash) return res.status(401).json({error:'Требуется авторизация'});
+    if (!valid) { success = false; recordLoginAttempt('failed', req.user.username, ip); return res.status(403).json({error:'Неверный пароль.', code:'INVALID_PASSWORD'}); }
+    success = true;
+    return res.json({ok:true});
+  } finally { finish(success); }
+}));
 
 router.get('/me', requireAuth, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
-  res.json({ user: publicUser(user) });
+  res.set('Cache-Control', 'no-store');
+  res.json({ user: publicUser(user), session_id: req.user.sessionId || null });
 });
 
 router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
@@ -178,12 +338,24 @@ router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
   }
   const hash = await passwords.hash(next);
   if (!currentCaller(req, res)) return;
-  const result = db.prepare(`UPDATE users SET password_hash = ?, must_change_password = 0, token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ? AND password_hash = ?`)
-    .run(hash, user.id, user.token_version, user.password_hash);
-  if (!result.changes) return res.status(409).json({ error: 'Учётная запись изменилась. Повторите попытку.' });
+  // The replacement managed session and password update commit together. A
+  // failed session creation must not leave a changed password behind.
+  if (req.user.sessionId) require('./auth-session-runtime');
+  db.exec('BEGIN IMMEDIATE');
+  let updated, managed;
+  try {
+    if (!currentCaller(req, res)) { db.exec('ROLLBACK'); return; }
+    const result = db.prepare(`UPDATE users SET password_hash = ?, must_change_password = 0, token_version = token_version + 1, updated_at = datetime('now') WHERE id = ? AND token_version = ? AND password_hash = ?`)
+      .run(hash, user.id, user.token_version, user.password_hash);
+    if (!result.changes) { db.exec('ROLLBACK'); return res.status(409).json({ error: 'Учётная запись изменилась. Повторите попытку.' }); }
+    updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+    managed = req.user.sessionId ? newManagedSession(updated, req) : null;
+    if (req.user.sessionId && !managed) throw new Error('Unable to create replacement session');
+    db.exec('COMMIT');
+  } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
   authEvents.emit('revoked', user.id);
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-  res.json({ ok: true, token: signToken({ sub: updated.id, username: updated.username, role: updated.role, ver: updated.token_version }) });
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, token: managed?.token || signToken({ sub: updated.id, username: updated.username, role: updated.role, ver: updated.token_version }), ...(managed || {}) });
 }));
 
 /* ============ Пользователи (только администраторы) ============ */
@@ -276,7 +448,7 @@ router.post('/rdp/certificate/inspect', requireAuth, asyncRoute(async (req, res)
   res.set('Cache-Control', 'no-store');
   const connectionId = req.body?.connection_id;
   if (!Number.isSafeInteger(connectionId) || connectionId < 1) return res.status(400).json({error:'Некорректное подключение.'});
-  const result = await require('./rdp-certificate-runtime').service.inspect({userId:req.user.id, tokenVersion:req.user.tokenVersion, connectionId, ip:req.socket.remoteAddress || ''});
+  const result = await require('./rdp-certificate-runtime').service.inspect({userId:req.user.id, tokenVersion:req.user.tokenVersion, sessionId:req.user.sessionId, connectionId, ip:req.socket.remoteAddress || ''});
   if (!currentCaller(req, res)) return;
   return res.json(result);
 }));
@@ -284,7 +456,7 @@ router.post('/rdp/certificate/confirm', requireAuth, (req, res) => {
   res.set('Cache-Control', 'no-store');
   const connectionId = req.body?.connection_id, challenge = req.body?.challenge;
   if (!Number.isSafeInteger(connectionId) || connectionId < 1 || typeof challenge !== 'string' || challenge.length > 128) return res.status(400).json({error:'Некорректное подтверждение.'});
-  const result = require('./rdp-certificate-runtime').service.confirm({userId:req.user.id, tokenVersion:req.user.tokenVersion, connectionId, ip:req.socket.remoteAddress || ''}, challenge);
+  const result = require('./rdp-certificate-runtime').service.confirm({userId:req.user.id, tokenVersion:req.user.tokenVersion, sessionId:req.user.sessionId, connectionId, ip:req.socket.remoteAddress || ''}, challenge);
   if (!result.ok) return res.status(409).json({error:'Подтверждение устарело или параметры подключения изменились. Повторите проверку.'});
   return res.json({ok:true});
 });
@@ -299,7 +471,7 @@ router.post('/rdp/ticket', requireAuth, (req, res) => {
   const origin = requestOrigin(req);
   if (!origin.valid) return res.status(400).json({error:'Некорректный источник запроса.'});
   if (!allowedRequestOrigin(req, origin.origin, allowedOrigins)) return res.status(403).json({error:'Источник RDP-подключения не разрешён.'});
-  const ticket = rdpTickets.issue({ userId: req.user.id, tokenVersion: req.user.tokenVersion, connectionId, ip: req.socket.remoteAddress || '', origin:origin.origin });
+  const ticket = rdpTickets.issue({ userId: req.user.id, tokenVersion: req.user.tokenVersion, sessionId: req.user.sessionId, connectionId, ip: req.socket.remoteAddress || '', origin:origin.origin });
   if (!ticket) return res.status(503).json({ error: 'Слишком много ожидающих RDP-подключений.' });
   res.json({ ticket, expires_in: 30 });
 });

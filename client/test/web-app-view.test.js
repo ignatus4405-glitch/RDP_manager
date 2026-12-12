@@ -6,22 +6,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { X509Certificate } = require('node:crypto');
 const { createWebAppView } = require('../web-app-view');
-function setup() {
+function setup(createChooser = null) {
   const reports = [], views = [], sessions = [];
   class Contents extends EventEmitter {
-    constructor() { super(); this.url = ''; this.code = []; }
+    constructor() { super(); this.url = ''; this.code = []; this.loads=[]; }
     setWindowOpenHandler(handler) { this.openHandler = handler; }
     isDestroyed() { return !!this.destroyed; }
     close() { this.destroyed = true; }
-    loadURL(url) { this.url = url; return Promise.resolve(); }
+    loadURL(url) { this.url = url; this.loads.push(url); return Promise.resolve(); }
     getURL() { return this.url; }
     async executeJavaScriptInIsolatedWorld(id, scripts) { this.code.push({ id, scripts }); return true; }
   }
-  class View { constructor(options) { this.options = options; this.webContents = new Contents(); views.push(this); } setBounds(bounds) { this.rect = bounds; } }
+  class View { constructor(options) { this.options = options; this.webContents = new Contents(); views.push(this); } setBounds(bounds) { this.rect = bounds; } setVisible(value) { this.visible = value; } }
   const app = new EventEmitter(); const prompts = []; let answer = async () => ({ response: 0 });
   const electron = { app, dialog: { showMessageBox: async (_win, options) => { prompts.push(options); return answer(); } }, WebContentsView: View, session: { fromPartition(name) { const ses = new EventEmitter(); ses.name = name; ses.webRequest = { onBeforeRequest(cb) { ses.filter = cb; }, onErrorOccurred(cb) { ses.error = cb; }, onCompleted(cb) { ses.completed = cb; } }; ses.setPermissionRequestHandler = (cb) => { ses.permission = cb; }; ses.setPermissionCheckHandler = (cb) => { ses.check = cb; }; ses.clearStorageData = async () => { ses.cleared = true; }; sessions.push(ses); return ses; } } };
   const win = { isDestroyed: () => false, contentView: { addChildView() {}, removeChildView() {} }, getContentSize: () => [800, 600], webContents: { send(_name, data) { reports.push(data); } } };
-  return { manager: createWebAppView(() => win, electron), views, sessions, reports, app, prompts, setAnswer: (fn) => { answer = fn; } };
+  return { manager: createWebAppView(() => win, electron, electron.dialog, {createChooser}), views, sessions, reports, app, prompts, setAnswer: (fn) => { answer = fn; } };
 }
 const options = { url: 'https://example.com/login', username: 'user', password: 'secret', bounds: { x: 0, y: 50, width: 800, height: 550 } };
 test('embedded view is sandboxed and isolated; navigation and permissions restricted', async () => {
@@ -80,4 +80,51 @@ test('certificate rejection and closing or navigating during confirmation never 
   req = certificateRequest(app, wc, 'https://example.com/'); const req2 = certificateRequest(app, wc, 'https://example.com/file'); await new Promise(setImmediate); assert.equal(prompts.length, 2);
   wc.emit('did-start-navigation', {}, '', false, true); resolve({ response: 1 }); assert.equal(await req.result, false); assert.equal(await req2.result, false);
   req = certificateRequest(app, wc, 'https://example.com/'); await new Promise(setImmediate); manager.close(); resolve({ response: 1 }); assert.equal(await req.result, false);
+});
+
+test('locking hides native web view without closing it and rejects input or certificate approvals', async () => {
+  const { manager, views, sessions, app, setAnswer } = setup();
+  const {id} = manager.open(options), view=views[0], wc=view.webContents;
+  let resolve; setAnswer(()=>new Promise(r=>{resolve=r;}));
+  const pending=certificateRequest(app,wc,'https://example.com/'); await new Promise(setImmediate);
+  manager.setLocked(true); assert.equal(view.visible,false); assert.equal(wc.destroyed,undefined); assert.equal(sessions[0].cleared,undefined);
+  assert.throws(()=>manager.open(options),/заблокировано/);
+  wc.emit('did-finish-load'); await new Promise(setImmediate); assert.equal(wc.code.length,0);
+  resolve({response:1}); assert.equal(await pending.result,false);
+  const blocked=certificateRequest(app,wc,'https://example.com/'); assert.equal(await blocked.result,false);
+  manager.action(id,'reload'); manager.setLocked(false); assert.equal(view.visible,true); assert.equal(wc.destroyed,undefined);
+  wc.emit('did-finish-load'); await new Promise(setImmediate); assert.equal(wc.code.length,0);
+  manager.close(); assert.equal(wc.destroyed,true);
+});
+
+test('finishing reauthentication cannot reveal a web view hidden by idle lock', () => {
+  const {manager,views}=setup();manager.open(options);
+  manager.setLocked(true,'reauth');manager.setLocked(true,'idle-lock');assert.equal(views[0].visible,false);
+  manager.setLocked(false,'reauth');assert.equal(views[0].visible,false);
+  assert.throws(()=>manager.open(options),/заблокировано/);
+  manager.setLocked(false,'idle-lock');assert.equal(views[0].visible,true);manager.close();
+});
+
+test('experimental chooser gates site load and waits across lock before navigation',async()=>{
+ let finish,invalidated=0,closed=0;const chooser={start:()=>new Promise(resolve=>{finish=resolve;}),invalidate:()=>invalidated++,close:()=>closed++};
+ const {manager,views}=setup(()=>chooser);manager.open(options);const wc=views[0].webContents;
+ assert.deepEqual(wc.loads,['about:blank']);wc.emit('did-finish-load');await new Promise(setImmediate);assert.equal(wc.code.length,0);
+ manager.setLocked(true,'idle-lock');finish();await new Promise(setImmediate);assert.deepEqual(wc.loads,['about:blank']);assert.equal(invalidated,1);
+ manager.setLocked(false,'idle-lock');assert.deepEqual(wc.loads,['about:blank',options.url]);manager.close();assert.equal(closed,1);
+});
+test('experimental chooser failure closes view without navigating to site',async()=>{
+ let failure,closed=0;const chooser={start:async()=>{},invalidate:()=>{},close:()=>closed++};
+ const {manager,views,reports}=setup(args=>{failure=args.onFailure;return chooser;});manager.open(options);const wc=views[0].webContents;
+ failure(Error('detached'));await new Promise(setImmediate);assert.deepEqual(wc.loads,['about:blank']);assert.equal(wc.destroyed,true);assert.equal(closed,1);assert.match(reports.at(-1).message,/закрыта/);
+});
+test('closing during experimental bootstrap does not load a stale page',async()=>{
+ let finish;const chooser={start:()=>new Promise(resolve=>{finish=resolve;}),invalidate:()=>{},close:()=>{}};
+ const {manager,views}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);const wc=views[0].webContents;manager.close();finish();await new Promise(setImmediate);assert.deepEqual(wc.loads,['about:blank']);
+});
+
+test('experimental web view reports pending chooser work and fails closed on errors',async()=>{
+ let pending=true,throws=false;const chooser={start:async()=>{},invalidate:()=>{},close:()=>{},isPending:()=>{if(throws)throw Error('unavailable');return pending;}};
+ const {manager}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);
+ assert.equal(manager.hasPendingInteractions(),true);pending=false;assert.equal(manager.hasPendingInteractions(),false);throws=true;assert.equal(manager.hasPendingInteractions(),true);
+ manager.close();assert.equal(manager.hasPendingInteractions(),false);
 });

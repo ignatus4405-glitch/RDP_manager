@@ -8,6 +8,7 @@ const { createRdpCertificateService } = require('./rdp-certificate-service');
 const pins = createRdpCertificatePins(db);
 const trust = createRdpCertificateTrust({pins, confirmations:createCertificateConfirmations()});
 const service = createRdpCertificateService({
+  validSession:(userId, tokenVersion, sessionId) => sessionId == null || require('./auth-session-runtime').sessions.valid(userId, tokenVersion, sessionId),
   lookupUser:id => db.prepare('SELECT disabled, must_change_password, token_version FROM users WHERE id = ?').get(id),
   lookupTarget:id => {
     const row = db.prepare("SELECT type, address, port FROM connections WHERE id = ? AND type = 'rdp'").get(id);

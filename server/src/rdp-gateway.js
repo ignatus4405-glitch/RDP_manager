@@ -26,6 +26,12 @@ const { db } = require('./db');
 const { rdpTickets, requestOrigin } = require('./rdp-tickets');
 const authEvents = require('./auth-events');
 
+// Legacy tickets lack a session id; session-bound tickets must remain valid
+// across upgrades, the async TLS handshake and the life of the relay.
+function validBoundSession(userId, tokenVersion, sessionId) {
+  return sessionId == null || require('./auth-session-runtime').sessions.valid(userId, tokenVersion, sessionId);
+}
+
 // ── RDCleanPath ASN.1 DER Constants ──
 const VERSION_1 = 3390; // 3389 + 1
 
@@ -335,7 +341,7 @@ function handleConnection(ws) {
 
       // Allowlist по базе подключений — шлюз не ходит к произвольным хостам
       const currentUser = db.prepare('SELECT disabled, must_change_password, token_version FROM users WHERE id = ?').get(ws.user.id);
-      if (!currentUser || currentUser.disabled || currentUser.must_change_password || currentUser.token_version !== ws.user.token_version) {
+      if (!currentUser || currentUser.disabled || currentUser.must_change_password || currentUser.token_version !== ws.user.token_version || !validBoundSession(ws.user.id, ws.user.token_version, ws.sessionId)) {
         ws.send(buildRDCleanPathError(1, 403)); ws.close(); return;
       }
       const row = db.prepare("SELECT address, port FROM connections WHERE id = ? AND type = 'rdp'").get(ws.connectionId);
@@ -366,7 +372,7 @@ function handleConnection(ws) {
       const latest = db.prepare("SELECT address, port FROM connections WHERE id = ? AND type = 'rdp'").get(ws.connectionId);
       let currentHost = latest?.address, currentPort = latest?.port || 3389;
       if (currentHost?.includes(':') && !net.isIP(currentHost)) { const parsed = parseDestination(currentHost); currentHost = parsed.host; currentPort = parsed.port; }
-      if (!current || current.disabled || current.must_change_password || current.token_version !== ws.user.token_version || !latest || normalizeHost(currentHost) !== normalizeHost(host) || Number(currentPort) !== Number(port)) {
+      if (!current || current.disabled || current.must_change_password || current.token_version !== ws.user.token_version || !validBoundSession(ws.user.id, ws.user.token_version, ws.sessionId) || !latest || normalizeHost(currentHost) !== normalizeHost(host) || Number(currentPort) !== Number(port)) {
         tlsSocket.destroy(); ws.send(buildRDCleanPathError(1, 403)); ws.close(); return;
       }
       const pin = require('./rdp-certificate-runtime').pins.lookup(ws.user.id, ws.connectionId);
@@ -414,18 +420,22 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser
   function revokeSessions(userId) {
     for (const ws of wss.clients) if (ws.user?.id === userId) ws.terminate();
   }
+  function revokeOneSession(userId, sessionId) {
+    for (const ws of wss.clients) if (ws.user?.id === userId && ws.sessionId === sessionId) ws.terminate();
+  }
   authEvents.on('revoked', revokeSessions);
+  authEvents.on('session-revoked', revokeOneSession);
   // Changes in other server processes are not visible to the event emitter.
   const checkSessions = setInterval(() => {
     for (const ws of wss.clients) {
       try {
         const user = db.prepare('SELECT disabled, must_change_password, token_version FROM users WHERE id = ?').get(ws.user.id);
-        if (!user || user.disabled || user.must_change_password || user.token_version !== ws.user.token_version) ws.terminate();
+        if (!user || user.disabled || user.must_change_password || user.token_version !== ws.user.token_version || !validBoundSession(ws.user.id, ws.user.token_version, ws.sessionId)) ws.terminate();
       } catch { ws.terminate(); } // fail closed if the database cannot be read
     }
   }, sessionCheckIntervalMs);
   checkSessions.unref();
-  wss.once('close', () => { clearInterval(checkSessions); authEvents.off('revoked', revokeSessions); });
+  wss.once('close', () => { clearInterval(checkSessions); authEvents.off('revoked', revokeSessions); authEvents.off('session-revoked', revokeOneSession); });
 
   server.on('upgrade', (req, socket, head) => {
     let url;
@@ -436,7 +446,7 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser
     // Consume even a malformed or mismatched origin to prevent retries.
     const ticket = rdpTickets.consume(url.searchParams.get('ticket'), req.socket.remoteAddress || '', origin.valid ? origin.origin : Symbol('invalid origin'));
     const user = ticket && db.prepare('SELECT id, username, role, disabled, must_change_password, token_version FROM users WHERE id = ?').get(ticket.userId);
-    if (!user || user.disabled || user.must_change_password || user.token_version !== ticket.tokenVersion) {
+    if (!user || user.disabled || user.must_change_password || user.token_version !== ticket.tokenVersion || !validBoundSession(ticket.userId, ticket.tokenVersion, ticket.sessionId)) {
       console.warn('[rdp] отказ в upgrade: невалидный или отсутствующий токен');
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
@@ -456,6 +466,7 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser
         else sessionsByUser.delete(user.id);
       });
       ws.user = user;
+      ws.sessionId = ticket.sessionId ?? null;
       ws.connectionId = ticket.connectionId;
       handleConnection(ws);
     });

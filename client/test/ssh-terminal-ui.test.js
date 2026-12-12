@@ -43,7 +43,7 @@ test('SSH clipboard shortcuts, controls and session safety', async () => {
   }
   const ssh = { onEvent(f) { onEvent = f; }, open: async () => ({ id: 'session' }), close: async () => {}, resize: async () => {}, write: async (...args) => { writes.push(args); } };
   const auditEvents = [];
-  const window = { connectionAudit: { start(_conn, username) { auditEvents.push('start:' + username); return { connected() { auditEvents.push('connected'); }, ended() { auditEvents.push('ended'); }, failed() { auditEvents.push('failed'); } }; } }, addEventListener() {}, confirm: () => allow, SshTerminal: { Terminal, FitAddon: class { fit() {} } }, rdpManager: { ssh, readClipboard: () => deferred || Promise.resolve(clipboard), writeClipboard: async (s) => { copied.push(s); } } };
+  const window = { connectionAudit: { start(_conn, username) { auditEvents.push('start:' + username); return { connected() { auditEvents.push('connected'); }, ended() { auditEvents.push('ended'); }, failed() { auditEvents.push('failed'); } }; } }, addEventListener() {}, confirmAction: async () => allow, SshTerminal: { Terminal, FitAddon: class { fit() {} } }, rdpManager: { ssh, readClipboard: () => deferred || Promise.resolve(clipboard), writeClipboard: async (s) => { copied.push(s); } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/ssh.js'), 'utf8'), { window, document, console, Date, Number, String, Uint8Array, TextEncoder });
   window.openEmbeddedSsh({ type: 'ssh', name: 'Test', address: 'example', username: 'user' });
   elements.sshUsername.value = 'manually-entered';

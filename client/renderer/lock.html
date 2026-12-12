@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RDP Manager — блокировка</title>
+<link rel="stylesheet" href="lock.css" />
+</head>
+<body>
+<main>
+  <h1>Приложение заблокировано</h1>
+  <p>Введите пароль RDP Manager. Открытые удалённые подключения остаются активными, пока это возможно.</p>
+  <p class="scope-warning">Внешние окна mstsc, RustDesk и других программ остаются доступными: эта блокировка защищает только RDP Manager.</p>
+  <form id="unlockForm">
+    <label for="unlockPassword">Пароль</label>
+    <input id="unlockPassword" type="password" autocomplete="current-password" maxlength="1024" autofocus />
+    <p id="unlockError" role="alert" aria-live="polite"></p>
+    <div class="actions">
+      <button id="exitButton" type="button">Выйти из приложения</button>
+      <button id="unlockButton" type="submit">Разблокировать</button>
+    </div>
+  </form>
+</main>
+<script src="lock.js"></script>
+</body>
+</html>

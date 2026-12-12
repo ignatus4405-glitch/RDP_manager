@@ -57,16 +57,21 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
   let session, clipboardReady=false, remoteOffer, remoteText, remoteClipboardEvents=0, forceEvents=0, currentOffer=null;
   let sourceHostCleanup=async()=>{};
   const {createRdpFileTransfer}=require('../../../client/renderer/rdp-file-transfer');
-  const contentRequests=[];
+  const contentRequests=[], clipboardTrace=[];
+  const trace=(event, details={})=>{clipboardTrace.push({event,at:Date.now(),currentOffer,...details});if(clipboardTrace.length>30)clipboardTrace.shift();};
   function InstrumentedExtension(name,value) {
-    if (name==='request_file_contents' && value.flags===2) contentRequests.push({position:value.position,size:value.size});
+    if (name==='request_file_contents' && value.flags===2) { contentRequests.push({position:value.position,size:value.size}); trace('request',{position:value.position,size:value.size}); }
+    if (name==='files_available_callback') {
+      const callback=value;
+      value=(files,clipDataId)=>{trace('remote-files',{count:files?.length ?? 0,clipDataId,files:Array.from(files||[]).map(f=>({name:f.name,path:f.path,isDirectory:f.isDirectory,fileSize:f.fileSize}))});return callback(files,clipDataId);};
+    }
     return new iron.Extension(name,value);
   }
-  const transfer=createRdpFileTransfer({getSession:()=>session,Extension:InstrumentedExtension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{remoteOffer=offer;},clear:async()=>{remoteOffer=null;}}});
+  const transfer=createRdpFileTransfer({getSession:()=>session,Extension:InstrumentedExtension,onStatus:()=>{},virtualClipboard:{publish:async offer=>{trace('publish',{count:offer.files.length});remoteOffer=offer;},clear:async()=>{trace('clear');remoteOffer=null;}}});
   const b=new iron.SessionBuilder();
   transfer.setup(b);
   b.forceClipboardUpdateCallback(()=>{
-    clipboardReady=true;forceEvents++;
+    clipboardReady=true;forceEvents++;trace('force-update');
     // Match the application's reoffer when CLIPRDR asks for local formats.
     if (session && currentOffer === 'text') {
       const text=new iron.ClipboardData();text.addText('text/plain','rdp-ci-local-text');
@@ -233,9 +238,15 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     }
     const receiveStarted=Date.now();
     const chunks=[];
-    for(let pos=0;pos<expected.length;){
-      const chunk=await remoteOffer.read(index,pos,Math.min(65536,expected.length-pos));
-      assert.ok(chunk.length>0,'empty remote file chunk');chunks.push(Buffer.from(chunk));pos+=chunk.length;
+    try {
+      for(let pos=0;pos<expected.length;){
+        const chunk=await remoteOffer.read(index,pos,Math.min(65536,expected.length-pos));
+        assert.ok(chunk.length>0,'empty remote file chunk');chunks.push(Buffer.from(chunk));pos+=chunk.length;
+      }
+    } catch (error) {
+      // Only generated fixture names and protocol state are recorded; never file contents or credentials.
+      console.log('Clipboard event trace: '+JSON.stringify(clipboardTrace));
+      throw error;
     }
     assert.deepEqual(Buffer.concat(chunks),expected,'remote file content received via CLIPRDR differs');
     assert.ok(contentRequests.some(request=>request.size===512*1024),'read-ahead did not request a 512 KiB block');

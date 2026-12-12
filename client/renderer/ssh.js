@@ -25,8 +25,12 @@
       if (generation === revision && conn === connection && !passwordTouched && typeof password === 'string') $('sshPassword').value = password;
     }).catch(() => { if (generation === revision) $('sshError').textContent = 'Не удалось получить сохранённый пароль. Введите его вручную.'; });
   };
-  $('sshClose').addEventListener('click', () => { if (canCloseEditor()) close(); });
-  $('sshDisconnect').addEventListener('click', () => { if (canCloseEditor()) close(); });
+  async function requestCloseSession() {
+    const sessionRevision = generation, editorRevision = editGeneration, editor = editState, text = $('sftpEditorText').value;
+    if (await canCloseEditor() && generation === sessionRevision && editGeneration === editorRevision && editState === editor && $('sftpEditorText').value === text && !editor?.saving) close();
+  }
+  $('sshClose').addEventListener('click', requestCloseSession);
+  $('sshDisconnect').addEventListener('click', requestCloseSession);
   $('sshPassword').addEventListener('input', () => { passwordTouched = true; });
   function updateActions() {
     $('sftpUpload').disabled = transferring || !id || !localDirectory || !directory.startsWith('/') || !localSelection?.file;
@@ -267,10 +271,12 @@
   });
   $('sftpProperties').addEventListener('click', () => { const file = activeSide === 'local' ? localSelection : remoteSelection; if (file) void openProperties(activeSide, file); });
   function editorDirty() { return editState && editState.loaded && $('sftpEditorText').value !== editState.original; }
-  function canCloseEditor() {
-    if (!editState) return true;
-    if (editState.saving) return false;
-    return !editorDirty() || window.confirm('Есть несохранённые изменения. Закрыть редактор и потерять их?');
+  async function canCloseEditor() {
+    const old = editState, revision = editGeneration, text = $('sftpEditorText').value;
+    if (!old) return true;
+    if (old.saving) return false;
+    if (!editorDirty()) return true;
+    return await window.confirmAction('Есть несохранённые изменения. Закрыть редактор и потерять их?') && editState === old && editGeneration === revision && !old.saving && $('sftpEditorText').value === text;
   }
   function forceCloseEditor() {
     const old = editState; editState = null; editGeneration++;
@@ -278,7 +284,10 @@
     if ($('sftpEditorDialog').open) $('sftpEditorDialog').close();
     $('sftpEditorText').value = '';
   }
-  function requestCloseEditor() { if (canCloseEditor()) forceCloseEditor(); }
+  async function requestCloseEditor() {
+    const revision = editGeneration, editor = editState, text = $('sftpEditorText').value;
+    if (await canCloseEditor() && editGeneration === revision && editState === editor && $('sftpEditorText').value === text && !editor?.saving) forceCloseEditor();
+  }
   $('sftpEditorClose').addEventListener('click', requestCloseEditor);
   $('sftpEditorCancel').addEventListener('click', requestCloseEditor);
   $('sftpEditorDialog').addEventListener('cancel', (event) => { event.preventDefault(); requestCloseEditor(); });
@@ -361,7 +370,8 @@
     const parseId = (input) => input.disabled ? null : /^\d+$/.test(input.value) && Number.isSafeInteger(Number(input.value)) && Number(input.value) <= 0xffffffff ? Number(input.value) : NaN;
     const uid = parseId($('sftpPropUid')), gid = parseId($('sftpPropGid'));
     if (Number.isNaN(uid) || Number.isNaN(gid)) { $('sftpPropertiesError').textContent = 'UID и GID должны быть целыми числами от 0 до 4294967295.'; return; }
-    if (((uid !== null && uid !== state.data.uid) || (gid !== null && gid !== state.data.gid)) && !window.confirm('Изменение владельца или группы может ограничить доступ к объекту. Продолжить?')) return;
+    if (((uid !== null && uid !== state.data.uid) || (gid !== null && gid !== state.data.gid)) && !await window.confirmAction('Изменение владельца или группы может ограничить доступ к объекту. Продолжить?')) return;
+    if (propertiesState !== state || state.saving || id !== state.id || mode !== ($('sftpPropOctal').disabled ? null : validOctal($('sftpPropOctal').value)) || uid !== parseId($('sftpPropUid')) || gid !== parseId($('sftpPropGid'))) return;
     state.saving = true; $('sftpPropertiesSave').disabled = true; $('sftpPropertiesError').textContent = '';
     try {
       await window.rdpManager.ssh.propertiesSave(state.id, state.token, { mode, uid, gid });
@@ -382,10 +392,10 @@
   }
   // Keep Ctrl+C as the terminal interrupt. Pasting text containing newlines
   // may execute commands immediately; obtain consent before sending it.
-  function pasteText(text, active, target) {
+  async function pasteText(text, active, target) {
     if (!active || id !== active || !target || terminal !== target || typeof text !== 'string' || !text) return;
     if (new TextEncoder().encode(text).length > 60000) { status('Текст для вставки превышает 60 000 байт.', true); return; }
-    if (/[\r\n]/.test(text) && !window.confirm('Текст содержит несколько строк. Вставка может сразу выполнить команды на сервере. Продолжить?')) return;
+    if (/[\r\n]/.test(text) && !await window.confirmAction('Текст содержит несколько строк. Вставка может сразу выполнить команды на сервере. Продолжить?')) return;
     if (id !== active || terminal !== target) return;
     target.paste(text); target.focus();
   }
@@ -409,7 +419,7 @@
     if (!terminal || !id) return;
     event.preventDefault(); event.stopImmediatePropagation();
     const text = event.clipboardData?.getData('text/plain');
-    if (typeof text === 'string') pasteText(text, id, terminal); else void pasteTerminal();
+    if (typeof text === 'string') void pasteText(text, id, terminal); else void pasteTerminal();
   }, true);
   function onEvent(event) {
     if (pending && !id) { earlyEvents.push(event); return; }

@@ -25,6 +25,20 @@ try {
   $env:RDP_S06_USERNAME = $name
   $env:RDP_S06_PASSWORD = $password
   $env:RDP_S06_WINDOWS_TEST = '1'
+  # Source-mode Electron integration: actual manager login, real embedded RDP,
+  # simulated lock event and password unlock, with the same session retained.
+  $lockOutput = & node_modules/.bin/electron.cmd client/test/integration/electron-real-rdp-lock-smoke.js 2>&1
+  $lockCode = $LASTEXITCODE
+  $lockOutput | ForEach-Object { Write-Host $_ }
+  if ($lockCode -ne 0) {
+    $details = (($lockOutput | Select-Object -Last 50 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+    Write-Host "::error::$details"
+    throw 'Real embedded RDP lock smoke failed'
+  }
+  Write-Host '::notice::Real embedded Windows RDP remained connected during Electron lock and unlock (source mode)'
+  # Closing a client can leave the Windows desktop disconnected, not logged off.
+  # Avoid contaminating subsequent CLIPRDR initialization with that desktop.
+  & (Join-Path $PSScriptRoot 'windows-rdp-logoff-fixture.ps1') -UserName $name
   foreach ($limit in @('100', '1')) {
     $env:RDP_MANAGER_RDP_MESSAGE_LIMIT_MIB = $limit
     Write-Host "Testing actual RDP session with WebSocket message limit $limit MiB"

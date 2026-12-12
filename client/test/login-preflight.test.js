@@ -8,13 +8,14 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../renderer/app.js'), 'utf8');
 const script = source.slice(source.indexOf('async function checkServerBeforeLogin'), source.indexOf('function logout()'));
 
-function harness(fetch) {
+function harness(fetch, recoveryGate = {bind:async()=>({ok:true,cleared:true}),activate:async()=>true,endSession:async()=>true}) {
   const elements = {
     serverUrl: { value: 'https://example.test:8720' }, loginUsername: { value: 'admin' },
-    loginPassword: { value: 'super-secret' }, loginError: { textContent: '' }, btnLogin: { disabled: false, textContent: '' },
+    loginPassword: { value: 'super-secret' }, loginError: { textContent: '' }, btnLogin: { disabled: false, textContent: '' }, rememberLogin: {checked:false}, rememberLoginHint:{textContent:''},
   };
   const state = {}; const storage = new Map(); let entered = 0;
-  const context = vm.createContext({ $, state, fetch, AbortSignal, updateServerTransportStatus() {},
+  const managedSession = { replace(_base, data) { state.token = data.token; storage.set('rdp_token', data.token); } };
+  const context = vm.createContext({ $, state, fetch, AbortSignal, managedSession, recoveryGate, window:{}, remembered:{forget:async()=>{},save:async()=>{}}, toast() {}, updateServerTransportStatus() {},
     localStorage: { setItem(k, v) { storage.set(k, v); } }, sessionStorage: { setItem(k, v) { storage.set(k, v); } },
     enterApp() { entered++; }, console });
   function $(id) { return elements[id]; }
@@ -26,7 +27,7 @@ test('health check runs without credentials before sending password and rejects 
   const calls = [];
   const app = harness(async (url, opts) => {
     calls.push({ url, opts });
-    return { ok: true, json: async () => url.endsWith('/health') ? { ok: true, service: 'rdp-manager-server' } : { token: 'token', user: { id: 1 } } };
+    return { ok: true, json: async () => url.endsWith('/health') ? { ok: true, service: 'rdp-manager-server' } : { token: 'token', user: { id: 1, username: 'admin' } } };
   });
   await app.login();
   assert.equal(calls.length, 2);
@@ -50,7 +51,7 @@ test('failed, unexpected or redirected health check never sends credentials', as
 
 test('repeated keyboard or button submits cannot start parallel logins', async () => {
   let release; let calls = 0;
-  const app = harness(async (url) => { calls++; if (url.endsWith('/health')) { await new Promise((resolve) => { release = resolve; }); return { ok: true, json: async () => ({ ok: true, service: 'rdp-manager-server' }) }; } return { ok: true, json: async () => ({ token: 'token', user: {} }) }; });
+  const app = harness(async (url) => { calls++; if (url.endsWith('/health')) { await new Promise((resolve) => { release = resolve; }); return { ok: true, json: async () => ({ ok: true, service: 'rdp-manager-server' }) }; } return { ok: true, json: async () => ({ token: 'token', user: {id:1,username:'admin'} }) }; });
   const first = app.login(); await app.login(); assert.equal(calls, 1);
   release(); await first; assert.equal(calls, 2);
 });
@@ -71,4 +72,14 @@ test('real HTTP health check rejects a redirect before any login request', async
   assert.deepEqual(seen, [{ path: '/api/health', authorization: undefined }]);
   assert.match(app.elements.loginError.textContent, /проверить сервер/);
   assert.equal(app.entered, 0);
+});
+test('password login never enters when recovery identity binding fails',async()=>{
+ const app=harness(async url=>({ok:true,json:async()=>url.endsWith('/health')?{ok:true,service:'rdp-manager-server'}:{token:'token',user:{id:1,username:'admin'}}}),{bind:async()=>({ok:false,cleared:false})});
+ await app.login();assert.equal(app.entered,0);assert.equal(app.state.token,undefined);assert.match(app.elements.loginError.textContent,/безопасное восстановление/);
+});
+test('controller activation sees the bound renderer identity before content is shown',async()=>{
+ let app,activated=false;
+ const gate={bind:async()=>({ok:true,cleared:true}),activate:async()=>{activated=true;assert.equal(app.state.user.username,'admin');assert.equal(app.state.token,'token');assert.equal(app.entered,0);return true;}};
+ app=harness(async url=>({ok:true,json:async()=>url.endsWith('/health')?{ok:true,service:'rdp-manager-server'}:{token:'token',user:{id:1,username:'admin'}}}),gate);
+ await app.login();assert.equal(activated,true);assert.equal(app.entered,1);
 });

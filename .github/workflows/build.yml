@@ -82,6 +82,71 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Блокировка настоящих Electron-окон (прототип)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-idle-lock-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
+      - name: Перехват выбора файлов встроенного веб-сайта (прототип)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-web-chooser-prototype-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
+      - name: Блокировка встроенного веб-сайта с настоящим диалогом (прототип)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-web-app-lock-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
+      - name: Windows DPAPI — восстановление сохранённого сеанса между процессами
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-remembered-dpapi-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
+      - name: Отмена настоящих Windows-диалогов при блокировке (прототип)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-isolated-dialog-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
       - name: Проверка нативного OLE-компонента
         if: runner.os == 'Windows'
         shell: pwsh
@@ -111,6 +176,12 @@ jobs:
           $env:RDP_CLIPBOARD_MANAGED_TEST = '1'
           $env:RDP_CLIPBOARD_NATIVE_HOST = (Resolve-Path 'client/build/rdp-virtual-clipboard.exe').Path
           $env:RDP_CLIPBOARD_NATIVE_CONSUMER = (Resolve-Path 'rdp-clipboard-native-consumer.exe').Path
+          npm run build:ironrdp --workspace client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:rustdesk --workspace client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:ssh --workspace client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           try { ./server/test/integration/windows-rdp-certificate.ps1 }
           catch {
             $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
