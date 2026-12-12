@@ -4,19 +4,21 @@
 // simulated; this does not test the packaged app or a physical OS lock.
 const {app,BrowserWindow,ipcMain}=require('electron');
 const {EventEmitter}=require('node:events');
-const fs=require('node:fs'),path=require('node:path'),https=require('node:https'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),https=require('node:https'),assert=require('node:assert/strict');
 const {spawn,execFile}=require('node:child_process'),{promisify}=require('node:util');
 const {createWebAppView}=require('../../web-app-view');
 const {createWebFileChooserPrototype}=require('../../web-file-chooser-prototype');
 const {createIsolatedDialog}=require('../../isolated-dialog');
 const {createNativeDialogGuard}=require('../../native-dialog-guard');
 const {createLockCoordinator}=require('../../lock-coordinator');
+const {createLockRecoveryGuard}=require('../../lock-recovery-guard');
 const {registerLockIpc}=require('../../lock-ipc');
 const probe=path.join(__dirname,'windows-dialog-visible.ps1'),execute=promisify(execFile);
 const timeout=setTimeout(()=>{console.error('Integrated web lock smoke timed out');app.exit(1);},90000);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label,ms=20000){const end=Date.now()+ms;while(Date.now()<end){const value=await fn();if(value)return value;await delay(50);}throw Error('Timed out: '+label);}
 let main,server,view,webApp,child,controller;
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-web-lock-'));
 async function run(){
  assert.equal(process.platform,'win32');await app.whenReady();
  const fixtures=path.join(__dirname,'../../../server/test/fixtures');
@@ -37,7 +39,8 @@ async function run(){
  };
  const monitor=new EventEmitter();monitor.getSystemIdleTime=()=>0;
  const errors=[];
- controller=createLockCoordinator({fetch,powerMonitor:monitor,BrowserWindow,getMainWindow:()=>main,webAppView:webApp,dialogGuard:nativeGuard,installToken:async()=>true,exitSession:async()=>false,onError:error=>errors.push(error.message)});
+ const recoveryGuard=createLockRecoveryGuard({directory:dir,mayRelease:()=>true});assert.equal(recoveryGuard.arm().armed,true);
+ controller=createLockCoordinator({fetch,powerMonitor:monitor,BrowserWindow,getMainWindow:()=>main,webAppView:webApp,dialogGuard:nativeGuard,recoveryGuard,installToken:async()=>true,exitSession:async()=>false,onError:error=>errors.push(error.message)});
  registerLockIpc({ipcMain,getCoordinator:()=>controller,requireClientWindow:()=>{throw Error('not used');}});
  assert.equal(await controller.start('https://fixture.invalid','fixture-token'),true);
  webApp.open({url:`https://127.0.0.1:${server.address().port}/`,username:'',password:'',bounds:{x:0,y:0,width:400,height:300}});
@@ -59,5 +62,5 @@ async function run(){
  assert.equal(await view.webContents.executeJavaScript("document.getElementById('pick').files.length"),0);
  assert.deepEqual(errors,[]);controller.stop();console.log('Integrated web view chooser cancelled during simulated lock; view survived password unlock');
 }
-async function finish(code){clearTimeout(timeout);try{child?.kill();}catch{}try{controller?.stop();}catch{}try{webApp?.close();}catch{}try{server?.close();}catch{}for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}app.exit(code);}
+async function finish(code){clearTimeout(timeout);try{child?.kill();}catch{}try{controller?.stop();}catch{}try{webApp?.close();}catch{}try{server?.close();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}app.exit(code);}
 run().then(()=>finish(0),error=>{console.error(error);void finish(1);});
