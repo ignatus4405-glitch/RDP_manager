@@ -9,8 +9,8 @@ using System.Runtime.InteropServices;
 public static class FixtureSessions {
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     struct Session { public int Id; public IntPtr Station; public int State; }
-    [DllImport("wtsapi32.dll", SetLastError=true)] static extern bool WTSEnumerateSessionsW(IntPtr server, int reserved, int version, out IntPtr sessions, out int count);
-    [DllImport("wtsapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool WTSQuerySessionInformationW(IntPtr server, int id, int info, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll", SetLastError=true, ExactSpelling=true)] static extern bool WTSEnumerateSessionsW(IntPtr server, int reserved, int version, out IntPtr sessions, out int count);
+    [DllImport("wtsapi32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)] static extern bool WTSQuerySessionInformationW(IntPtr server, int id, int info, out IntPtr buffer, out int bytes);
     [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
     [DllImport("wtsapi32.dll", SetLastError=true)] static extern bool WTSLogoffSession(IntPtr server, int id, bool wait);
     public static int Logoff(string user) {
