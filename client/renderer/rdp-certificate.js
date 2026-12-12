@@ -34,7 +34,7 @@
     }
     const warning = changed ? 'Сертификат или адрес RDP-узла изменился! Возможна подмена сервера.' : 'Сертификат RDP-узла самоподписанный и не подтверждён центром сертификации.';
     const old = changed ? `\n\nРанее подтверждён: ${certificate.previousHost}:${certificate.previousPort}\nSHA-256: ${certificate.previousFingerprint}` : '';
-    if (!prompt(`${warning}\n\nУзел: ${certificate.host}:${certificate.port}\nSHA-256: ${certificate.fingerprint}${old}\n\nСверьте отпечаток с администратором узла по независимому каналу. Доверять этому сертификату?`)) throw new Error('Сертификат RDP-узла не подтверждён.');
+    if (await prompt(`${warning}\n\nУзел: ${certificate.host}:${certificate.port}\nSHA-256: ${certificate.fingerprint}${old}\n\nСверьте отпечаток с администратором узла по независимому каналу. Доверять этому сертификату?`) !== true) throw new Error('Сертификат RDP-узла не подтверждён.');
     if (!isCurrent()) return false;
     await request('/rdp/certificate/confirm', {method:'POST',body:{connection_id:connectionId,challenge:certificate.challenge},noStore:true});
     return isCurrent();

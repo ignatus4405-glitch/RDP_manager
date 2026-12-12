@@ -442,3 +442,7 @@ button { font-family: inherit; cursor: pointer; }
 .lock-settings-card { margin-top: 16px; }
 .lock-settings-card input { max-width: 140px; }
 .lock-settings-card button { margin-top: 12px; }
+
+/* Preserve line breaks and full certificate fingerprints in confirmations. */
+.action-confirm-dialog { max-height: calc(100vh - 32px); overflow-y: auto; }
+.action-confirm-message { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -13,8 +13,8 @@
     try { revision = bridge ? await bridge.revision() : 0; } catch { return false; }
     if (version !== generation || revision === null || !Number.isSafeInteger(revision) || pending) return false;
     const dialog = document.createElement('dialog');
-    dialog.className = 'session-reauth-dialog';
-    const text = document.createElement('p'); text.textContent = message;
+    dialog.className = 'session-reauth-dialog action-confirm-dialog';
+    const text = document.createElement('p'); text.className = 'action-confirm-message'; text.textContent = message;
     const actions = document.createElement('div'); actions.className = 'sftp-dialog-actions';
     const no = document.createElement('button'), yes = document.createElement('button');
     no.type = yes.type = 'button'; no.className = 'btn-ghost'; yes.className = 'btn-primary';

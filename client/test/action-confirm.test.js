@@ -28,3 +28,10 @@ test('lock, relock, or revision change invalidates a pending confirmation',async
 test('second confirmation cannot replace a pending confirmation',async()=>{
  const a=setup(),p=a.confirm('first');await tick();assert.equal(await a.confirm('second'),false);a.dialog().children[1].children[0].click();assert.equal(await p,false);
 });
+test('locking while an RDP certificate prompt is open cannot confirm the fingerprint',async()=>{
+ const {verifyRdpCertificate}=require('../renderer/rdp-certificate');const a=setup(),calls=[];
+ const certificate={decision:'confirm',reason:'self_signed',host:'rdp.example',port:3389,fingerprint:Array(32).fill('AB').join(':'),challenge:'x'.repeat(43)};
+ const pending=verifyRdpCertificate({connectionId:4,prompt:a.confirm,isCurrent:()=>true,request:async route=>{calls.push(route);return certificate;}});
+ await tick();const d=a.dialog();assert.ok(d.children[0].textContent.includes(certificate.fingerprint));a.lock();
+ await assert.rejects(pending,/не подтверждён/);assert.deepEqual(calls,['/rdp/certificate/inspect']);assert.equal(d.removed,true);
+});

@@ -150,6 +150,12 @@ jobs:
           $env:RDP_CLIPBOARD_MANAGED_TEST = '1'
           $env:RDP_CLIPBOARD_NATIVE_HOST = (Resolve-Path 'client/build/rdp-virtual-clipboard.exe').Path
           $env:RDP_CLIPBOARD_NATIVE_CONSUMER = (Resolve-Path 'rdp-clipboard-native-consumer.exe').Path
+          npm run build:ironrdp --workspace client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:rustdesk --workspace client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:ssh --workspace client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           try { ./server/test/integration/windows-rdp-certificate.ps1 }
           catch {
             $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')

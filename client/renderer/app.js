@@ -1114,7 +1114,7 @@ async function startEmbeddedRdp() {
 
   try {
     const certificateVerified = await window.verifyRdpCertificate({
-      connectionId:conn.id, request:api, prompt:window.confirm.bind(window), isCurrent:isCurrentAttempt,
+      connectionId:conn.id, request:api, prompt:window.confirmAction, isCurrent:isCurrentAttempt,
     });
     if (!certificateVerified) return;
     const IronRDP = window.IronRDP;
