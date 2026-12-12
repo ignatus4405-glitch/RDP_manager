@@ -82,3 +82,18 @@ test('a sent DOM command remains pending across a lock until Chromium responds',
  await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectSingle'});await tick();a.finish(['/tmp/example']);await tick();
  assert.equal(typeof finishCommand,'function');a.lock();assert.equal(a.guard.isPending(),true);finishCommand({});await tick();assert.equal(a.guard.isPending(),false);a.guard.close();
 });
+test('web confirm is approved only before a lock transition',async()=>{
+ for(const locked of [false,true]){
+  const a=fixture(),calls=a.calls;let finish;
+  // Recreate with a message-box backend so its result can race a lock.
+  const guard=createWebFileChooserPrototype({contents:a.contents,window:{},dialogs:{showOpenDialog:async()=>({canceled:true}),showMessageBox:()=>new Promise(resolve=>{finish=resolve;})},isLocked:()=>locked && changed});
+  let changed=false;await guard.start();
+  a.debug.emit('message',{},'Page.javascriptDialogOpening',{type:'confirm',message:'fixture'});await tick();
+  assert.equal(guard.isPending(),true);if(locked){changed=true;guard.invalidate();}finish({response:1});await tick();
+  assert.deepEqual(calls.at(-1),{name:'Page.handleJavaScriptDialog',args:{accept:!locked}});assert.equal(guard.isPending(),false);guard.close();
+ }
+});
+test('unsupported web prompt is cancelled instead of accepting unverified input',async()=>{
+ const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.javascriptDialogOpening',{type:'prompt',message:'fixture'});await tick();
+ assert.deepEqual(a.calls.at(-1),{name:'Page.handleJavaScriptDialog',args:{accept:false}});a.guard.close();
+});

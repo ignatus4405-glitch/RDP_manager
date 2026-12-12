@@ -27,7 +27,7 @@ async function run(){
  main=new BrowserWindow({width:640,height:480,show:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
  await main.loadURL('data:text/html,<html><body>manager fixture</body></html>');
  const nativeGuard=createNativeDialogGuard(createIsolatedDialog({spawnProcess:(exe,args,options)=>{child=spawn(exe,args,options);return child;}}));
- const dialogs={showMessageBox:async()=>({response:1}),showOpenDialog:(...args)=>nativeGuard.showOpenDialog(...args)};
+ const dialogs={showMessageBox:(parent,options)=>options.title==='Сообщение веб-сайта'?nativeGuard.showMessageBox(parent,options):Promise.resolve({response:1}),showOpenDialog:(...args)=>nativeGuard.showOpenDialog(...args)};
  let simulatedBusy=false;
  webApp=createWebAppView(()=>main,undefined,dialogs,{createChooser:options=>{const guard=createWebFileChooserPrototype(options);return {...guard,isPending:()=>simulatedBusy || guard.isPending()};}});
  const sid='a'.repeat(43),user={id:1,username:'fixture',disabled:false,must_change_password:false};
@@ -64,7 +64,21 @@ async function run(){
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'unlock');
  assert.equal(view.getVisible(),true);assert.equal(view.webContents.isDestroyed(),false);
  assert.equal(await view.webContents.executeJavaScript("document.getElementById('pick').files.length"),0);
- assert.deepEqual(errors,[]);controller.stop();console.log('Integrated web view chooser cancelled during simulated lock; view survived password unlock');
+ // The page's real confirm is routed to the isolated message-box backend.
+ // Hold it open, trigger another simulated lock and require rejection.
+ child=null;const response=view.webContents.executeJavaScript("window.confirm('fixture confirmation')",true);
+ await waitFor(()=>child?.pid,'web confirm process');
+ const confirmTitle='Сообщение веб-сайта';
+ await waitFor(async()=>{try{await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',probe,'-ProcessId',String(child.pid),'-Title',confirmTitle],{timeout:5000,windowsHide:true});return true;}catch{return false;}},'web confirm visible');
+ monitor.emit('lock-screen');assert.equal(main.isVisible(),false);assert.equal(view.getVisible(),false);
+ await waitFor(()=>child.exitCode!==null||child.signalCode!==null,'web confirm closed');
+ assert.equal(await response,false);
+ const second=await waitFor(()=>BrowserWindow.getAllWindows().find(w=>w!==main&&!w.isDestroyed()),'second lock window');
+ await waitFor(()=>!second.webContents.isLoadingMainFrame() && second.webContents.getURL().startsWith('file:'),'second lock document');
+ void second.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
+ await waitFor(()=>!controller.isLocked() && main.isVisible(),'second unlock');
+ assert.equal(view.webContents.isDestroyed(),false);assert.deepEqual(errors,[]);controller.stop();
+ console.log('Integrated web chooser and confirmation cancelled during simulated lock; view survived unlock');
 }
 async function finish(code){clearTimeout(timeout);try{child?.kill();}catch{}try{controller?.stop();}catch{}try{webApp?.close();}catch{}try{server?.close();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}app.exit(code);}
 run().then(()=>finish(0),error=>{console.error(error);void finish(1);});

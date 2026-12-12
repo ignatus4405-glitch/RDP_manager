@@ -118,7 +118,7 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
       try {
         state.chooser = createChooser({contents:wc,window:win,dialogs,isLocked:()=>locked,
           onFailure:()=>{ if (active === state) { report(state,'Защита выбора файлов недоступна; веб-страница закрыта.'); close(state.id); } },
-          onUnsupported:()=>report(state,'Выбор папок в экспериментальном режиме недоступен.'),
+          onUnsupported:reason=>report(state,reason === 'directory' ? 'Выбор папок в экспериментальном режиме недоступен.' : 'Этот диалог сайта в экспериментальном режиме недоступен.'),
         });
         Promise.resolve(wc.loadURL('about:blank')).then(async()=>{
           if (active !== state) return;

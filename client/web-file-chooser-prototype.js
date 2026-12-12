@@ -6,7 +6,7 @@
 function createWebFileChooserPrototype({contents, window, dialogs, isLocked, allowDirectories = false, onFailure = () => {}, onUnsupported = () => {}}) {
   if (!contents?.debugger || !window || typeof dialogs?.showOpenDialog !== 'function' || typeof isLocked !== 'function') throw new TypeError('Invalid chooser dependencies');
   const debug = contents.debugger;
-  let enabled = false, closed = false, pending = false, revision = 0;
+  let enabled = false, closed = false, pending = false, pendingJs = 0, revision = 0;
   const fail = error => { try { onFailure(error); } catch {} };
   function invalidate() { revision++; }
   async function choose(params, sessionId) {
@@ -54,8 +54,30 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, all
       if (!closed) await debug.sendCommand('Runtime.runIfWaitingForDebugger',{},id);
     } catch (error) { if (!closed) fail(error); }
   }
+  // Experimental JS confirmation bridge. Unsupported prompt/beforeunload
+  // dialogs are cancelled rather than silently authorizing navigation/input.
+  async function javascriptDialog(params,sessionId) {
+    if (closed) return;
+    pendingJs++;
+    const current=revision;let accept=false;
+    try {
+      if (enabled && !isLocked() && ['alert','confirm'].includes(params?.type) && typeof dialogs.showMessageBox === 'function') {
+        const isAlert=params.type==='alert';
+        const response=await dialogs.showMessageBox(window,{type:'question',title:'Сообщение веб-сайта',message:String(params.message || '').slice(0,4096) || 'Сообщение веб-сайта',buttons:isAlert?['OK']:['Отмена','OK'],defaultId:0,cancelId:0,noLink:true});
+        accept=!closed && enabled && !isLocked() && current===revision && response?.response===(isAlert?0:1);
+      } else if (params?.type==='prompt' || params?.type==='beforeunload') { try { onUnsupported(params.type); } catch {} }
+    } catch (error) { if (!closed && !isLocked() && current===revision) fail(error); }
+    try {
+      if (!closed && debug.isAttached()) {
+        if (sessionId) await debug.sendCommand('Page.handleJavaScriptDialog',{accept},sessionId);
+        else await debug.sendCommand('Page.handleJavaScriptDialog',{accept});
+      }
+    } catch (error) { if (!closed && !isLocked() && current===revision) fail(error); }
+    finally { pendingJs--; }
+  }
   function message(_event,method,params,sessionId) {
     if (method === 'Page.fileChooserOpened') void choose(params,sessionId);
+    else if (method === 'Page.javascriptDialogOpening') void javascriptDialog(params,sessionId);
     else if (method === 'Target.attachedToTarget') void attachTarget(params);
     else if (method === 'Target.detachedFromTarget') invalidate();
   }
@@ -80,6 +102,6 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, all
     debug.removeListener('message',message);debug.removeListener('detach',detached);contents.removeListener('did-start-navigation',navigation);
     if (debug.isAttached()) { try { debug.detach(); } catch {} }
   }
-  return {start,close,invalidate,isPending:()=>pending};
+  return {start,close,invalidate,isPending:()=>pending || pendingJs > 0};
 }
 module.exports={createWebFileChooserPrototype};
