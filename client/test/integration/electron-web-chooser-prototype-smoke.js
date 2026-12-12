@@ -22,10 +22,10 @@ async function run(){
  win=new BrowserWindow({show:true,width:640,height:480});
  view=new WebContentsView({webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
  win.contentView.addChildView(view);view.setBounds({x:0,y:0,width:640,height:480});
- let locked=false,blocked=false,finish,requests=0;const errors=[];
+ let locked=false,blocked=false,finish,requests=0,unsupported=[];const errors=[];
  const dialogs={showOpenDialog:async()=>{requests++;if(blocked)return new Promise(resolve=>{finish=resolve;});return {canceled:false,filePaths:[filename]};}};
  view.webContents.debugger.on('message',(_event,method,params,session)=>{if(method==='Page.fileChooserOpened')events.push(method+':'+(session||'root'));if(method==='Target.attachedToTarget')events.push('attached:'+(params?.targetInfo?.type||'?'));});
- guard=createWebFileChooserPrototype({contents:view.webContents,window:win,dialogs,isLocked:()=>locked,onFailure:error=>{errors.push(error.message);events.push('error:'+error.message);}});
+ guard=createWebFileChooserPrototype({contents:view.webContents,window:win,dialogs,isLocked:()=>locked,onUnsupported:reason=>unsupported.push(reason),onFailure:error=>{errors.push(error.message);events.push('error:'+error.message);}});
  // Chromium needs a live renderer before Page.enable; blank is trusted and
  // no untrusted site is loaded until interception is ready.
  stage='bootstrap blank';await view.webContents.loadURL('about:blank');
@@ -43,7 +43,7 @@ async function run(){
  // Serve a cross-site child on a second loopback IP. Chromium is forced to put
  // it in another renderer, so root-target-only interception is insufficient.
  locked=false;blocked=false;finish=null;
- server=http.createServer((req,res)=>{res.setHeader('content-type','text/html');if(req.url==='/child')res.end('<input id="child" type="file">');else res.end(`<iframe src="http://127.0.0.2:${server.address().port}/child"></iframe>`);});
+ server=http.createServer((req,res)=>{res.setHeader('content-type','text/html');if(req.url==='/child')res.end('<input id="child" type="file"><input id="folder" type="file" webkitdirectory>');else res.end(`<iframe src="http://127.0.0.2:${server.address().port}/child"></iframe>`);});
  await new Promise(resolve=>server.listen(0,'0.0.0.0',resolve));
  stage='cross-site load';await view.webContents.loadURL(`http://127.0.0.1:${server.address().port}/`);
  let frame;await waitFor(()=>{frame=view.webContents.mainFrame.frames.find(f=>f.url.includes('/child'));return !!frame;},'cross-site frame');
@@ -52,6 +52,9 @@ async function run(){
  await waitFor(()=>frame.executeJavaScript("document.getElementById('child').files.length===1"),'cross-site selection');
  assert.equal(await frame.executeJavaScript("document.getElementById('child').files[0].text()"),'fixture bytes');
  assert.equal(requests,3);assert.deepEqual(errors,[]);
+ stage='unsupported folder selection';void frame.executeJavaScript("document.getElementById('folder').click()",true).catch(error=>events.push('folder-click-error:'+error.message));
+ await waitFor(()=>unsupported.includes('directory'),'folder rejection');
+ assert.equal(requests,3,'directory input must not open an ordinary file picker');
  // Exercise a visible, isolated Windows chooser triggered from the separate
  // renderer, then cancel it as the lock controller would. No path is chosen.
  await frame.executeJavaScript("document.getElementById('child').value=''");

@@ -6,19 +6,19 @@ function fixture(){
  const contents=new EventEmitter(),debug=contents.debugger=new EventEmitter(),calls=[],errors=[];
  let attached=false,locked=false,finish;
  debug.attach=()=>{attached=true;};debug.detach=()=>{attached=false;};debug.isAttached=()=>attached;
- debug.sendCommand=async function(name,args,sessionId){if(arguments.length===3 && !sessionId)throw Error('Empty session id is not allowed');calls.push({name,args,...(sessionId ? {sessionId} : {})});};
+ debug.sendCommand=async function(name,args,sessionId){if(arguments.length===3 && !sessionId)throw Error('Empty session id is not allowed');calls.push({name,args,...(sessionId ? {sessionId} : {})});if(name==='DOM.describeNode')return {node:{nodeName:'INPUT',attributes:['id','f','type','file']}};};
  const dialogs={showOpenDialog:()=>new Promise(resolve=>{finish=resolve;})};
  const guard=createWebFileChooserPrototype({contents,window:{},dialogs,isLocked:()=>locked,onFailure:e=>errors.push(e.message)});
  return {contents,debug,calls,errors,guard,lock:()=>{locked=true;guard.invalidate();},finish:files=>finish({canceled:false,filePaths:files})};
 }
 test('intercepts a selection and forwards only chosen paths to the requested node',async()=>{
- const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:5,mode:'selectSingle'});a.finish(['/tmp/example']);await tick();
+ const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:5,mode:'selectSingle'});await tick();a.finish(['/tmp/example']);await tick();
  assert.deepEqual(a.calls.at(-1),{name:'DOM.setFileInputFiles',args:{files:['/tmp/example'],backendNodeId:5}});a.guard.close();assert.equal(a.debug.isAttached(),false);
 });
 test('selection is discarded across lock, navigation or close and cannot overlap',async()=>{
  for(const mutate of [a=>a.lock(),a=>a.contents.emit('did-start-navigation',{},'',false,true),a=>a.guard.close()]){
   const a=fixture();await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:1,mode:'selectMultiple'});
-  a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:2,mode:'selectSingle'});mutate(a);a.finish(['/tmp/example']);await tick();
+  a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:2,mode:'selectSingle'});await tick();mutate(a);a.finish(['/tmp/example']);await tick();
   assert.equal(a.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);a.guard.close();
  }
 });
@@ -34,7 +34,7 @@ test('failed instrumentation cannot leave debugger attached',async()=>{
 test('out-of-process frames are paused until their own interceptor is ready',async()=>{
  const a=fixture();await a.guard.start();a.debug.emit('message',{},'Target.attachedToTarget',{sessionId:'child',targetInfo:{type:'iframe'}});await tick();
  assert.deepEqual(a.calls.filter(c=>c.sessionId==='child').map(c=>c.name),['Page.enable','Page.setInterceptFileChooserDialog','Target.setAutoAttach','Runtime.runIfWaitingForDebugger']);
- a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:8,mode:'selectSingle'},'child');a.finish(['/tmp/example']);await tick();
+ a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:8,mode:'selectSingle'},'child');await tick();a.finish(['/tmp/example']);await tick();
  assert.deepEqual(a.calls.at(-1),{name:'DOM.setFileInputFiles',args:{files:['/tmp/example'],backendNodeId:8},sessionId:'child'});a.guard.close();
 });
 
@@ -43,4 +43,17 @@ test('an iframe is not resumed when installing its interceptor fails',async()=>{
  a.debug.sendCommand=async function(name,args,sessionId){if(name==='Page.setInterceptFileChooserDialog' && sessionId==='child')throw Error('interceptor unavailable');return send.apply(this,arguments);};
  a.debug.emit('message',{},'Target.attachedToTarget',{sessionId:'child',targetInfo:{type:'iframe'}});await tick();
  assert.deepEqual(a.errors,['interceptor unavailable']);assert.equal(a.calls.some(c=>c.sessionId==='child' && c.name==='Runtime.runIfWaitingForDebugger'),false);a.guard.close();
+});
+
+test('directory inputs never open an ordinary file picker',async()=>{
+ const a=fixture(),send=a.debug.sendCommand;
+ a.debug.sendCommand=async function(name,...args){if(name==='DOM.describeNode')return {node:{nodeName:'INPUT',attributes:['type','file','webkitdirectory','']}};return send.call(this,name,...args);};
+ await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectMultiple'});await tick();
+ assert.equal(a.guard.isPending(),false);assert.equal(a.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);assert.deepEqual(a.errors,[]);a.guard.close();
+});
+test('a lock during node inspection cannot open a picker',async()=>{
+ const a=fixture(),send=a.debug.sendCommand;let finishDescribe;
+ a.debug.sendCommand=async function(name,...args){if(name==='DOM.describeNode')return new Promise(resolve=>{finishDescribe=resolve;});return send.call(this,name,...args);};
+ await a.guard.start();a.debug.emit('message',{},'Page.fileChooserOpened',{backendNodeId:3,mode:'selectSingle'});a.lock();finishDescribe({node:{nodeName:'INPUT',attributes:['type','file']}});await tick();
+ assert.equal(a.guard.isPending(),false);assert.equal(a.calls.some(c=>c.name==='DOM.setFileInputFiles'),false);a.guard.close();
 });

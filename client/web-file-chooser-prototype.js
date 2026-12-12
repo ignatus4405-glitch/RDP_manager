@@ -3,7 +3,7 @@
 // Not connected to the application or packaged: in particular, cross-process
 // frames, browser/DevTools detach and in-flight DOM commands require further
 // investigation before this can serve as a lock boundary.
-function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onFailure = () => {}}) {
+function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onFailure = () => {}, onUnsupported = () => {}}) {
   if (!contents?.debugger || !window || typeof dialogs?.showOpenDialog !== 'function' || typeof isLocked !== 'function') throw new TypeError('Invalid chooser dependencies');
   const debug = contents.debugger;
   let enabled = false, closed = false, pending = false, revision = 0;
@@ -14,6 +14,16 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, onF
     pending = true;
     const current = revision;
     try {
+      // CDP's mode does not reliably distinguish a folder picker. Inspect the
+      // input itself; never silently replace directory upload with a file.
+      const query={backendNodeId:params.backendNodeId};
+      const described = sessionId ? await debug.sendCommand('DOM.describeNode',query,sessionId) : await debug.sendCommand('DOM.describeNode',query);
+      if (closed || !enabled || isLocked() || current !== revision) return;
+      const node=described?.node, attrs=node?.attributes;
+      if (node?.nodeName?.toLowerCase() !== 'input' || !Array.isArray(attrs) || attrs.length % 2 !== 0 || attrs.some(a=>typeof a!=='string')) throw new Error('Unsupported chooser node');
+      const attributes=new Map();for(let i=0;i<attrs.length;i+=2)attributes.set(attrs[i].toLowerCase(),attrs[i+1]);
+      if (attributes.get('type')?.toLowerCase() !== 'file') throw new Error('Unsupported chooser node');
+      if (attributes.has('webkitdirectory') || attributes.has('directory')) { try { onUnsupported('directory'); } catch {} return; }
       const result = await dialogs.showOpenDialog(window, {title:'Выберите файлы для веб-сайта',properties:params.mode === 'selectMultiple' ? ['openFile','multiSelections'] : ['openFile']});
       if (closed || !enabled || isLocked() || current !== revision || result?.canceled || !Array.isArray(result?.filePaths) || !result.filePaths.length || result.filePaths.some(p=>typeof p!=='string' || !p)) return;
       if (params.mode === 'selectSingle' && result.filePaths.length !== 1) return;
