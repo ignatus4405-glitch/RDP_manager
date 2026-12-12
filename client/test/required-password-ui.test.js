@@ -20,7 +20,7 @@ test('desktop first login forces password change and permits leaving', async () 
   const state = { user, token: 'old', serverUrl: 'http://server' };
   let apiCalls = 0, loadCalls = 0, loggedOut = false; const storage = new Map();
   const ctx = vm.createContext({ $: (id) => elements[id], state, sessionStorage: { setItem: (k, v) => storage.set(k, v) },
-    logout: () => { loggedOut = true; state.token = null; }, api: async () => { apiCalls++; return { token: 'new' }; },
+    recoveryGate:{bind:async()=>({ok:true,cleared:true}),activate:async()=>true}, rememberAfterPasswordChange:false, saveRememberedLogin:async()=>{}, explicitLogout: () => { loggedOut = true; state.token = null; }, managedSession: { replace(_base, data) { state.token = data.token; storage.set('rdp_token', data.token); } }, api: async () => { apiCalls++; return { token: 'new' }; },
     applyRoleVisibility() {}, loadConnections: async () => { loadCalls++; }, isAdmin: () => true, console });
   vm.runInContext(handlers + '\n' + enter, ctx);
   await vm.runInContext('enterApp()', ctx);

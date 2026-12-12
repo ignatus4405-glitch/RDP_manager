@@ -26,6 +26,9 @@
     <label for="loginPassword">Пароль</label>
     <input id="loginPassword" type="password" autocomplete="current-password" placeholder="••••••••" />
 
+    <label class="remember-login"><input id="rememberLogin" type="checkbox" /> Запомнить вход на этом компьютере</label>
+    <p class="muted tiny" id="rememberLoginHint">Только Windows и HTTPS или локальный сервер. Пароль не сохраняется.</p>
+
     <div id="loginUpdateBanner" class="update-banner hidden" role="status">
       <span id="loginUpdateText"></span><button id="loginUpdateBtn" class="btn-primary">Установить</button>
     </div>
@@ -173,7 +176,7 @@
     </section>
 
     <section id="journalView" class="view hidden">
-      <div class="view-header"><div><h2>Журнал входов</h2><p class="muted">До 10 000 записей за 30 дней. Видимый серверу IP может быть адресом прокси.</p></div></div>
+      <div class="view-header"><div><h2>Журнал входов</h2><p class="muted">До 10 000 записей за 30 дней. Проверки пароля при разблокировке могут отображаться как входы или неудачные входы. Видимый серверу IP может быть адресом прокси.</p></div></div>
       <button id="journalRefresh" class="btn-ghost">Обновить</button>
       <button id="journalMore" class="btn-ghost hidden">Показать ещё</button>
       <p id="journalStatus" class="muted" role="status" aria-live="polite">Нажмите «Обновить».</p>
@@ -221,6 +224,22 @@
         <label for="newPassword2">Повторите новый пароль</label>
         <input id="newPassword2" type="password" autocomplete="new-password" />
         <button id="btnChangePassword" class="btn-primary" style="margin-top:14px">Сменить пароль</button>
+      </div>
+      <div class="profile-card lock-settings-card admin-only hidden">
+        <h3>Блокировка по бездействию</h3>
+        <p class="muted tiny">Таймаут для клиентов: от 1 до 1440 минут. Блокируется только RDP Manager; внешние окна удалённых клиентов остаются доступными.</p>
+        <p class="muted tiny">Автоматическая блокировка пока не включена: настройка сохраняется на сервере для будущего подключения функции.</p>
+        <form id="lockSettingsForm">
+          <label for="lockSettingsMinutes">Время бездействия, минут</label>
+          <input id="lockSettingsMinutes" type="number" min="1" max="1440" step="1" required disabled />
+          <button id="lockSettingsSave" class="btn-primary" type="submit" disabled>Сохранить</button>
+          <p id="lockSettingsStatus" class="muted tiny" role="status" aria-live="polite"></p>
+        </form>
+      </div>
+      <div class="session-panel">
+        <div class="session-panel-header"><div><h3>Сеансы входа</h3><p class="muted">Адрес виден серверу и может быть адресом прокси. Устройства определяются приблизительно.</p></div><div class="session-panel-actions"><button id="sessionListRefresh" type="button" class="btn-ghost">Обновить</button><button id="sessionLogoutAll" type="button" class="btn-ghost">Завершить все</button></div></div>
+        <p id="sessionListStatus" role="status" aria-live="polite"></p>
+        <div class="table-wrap"><table class="table"><thead><tr><th>Клиент</th><th>IP</th><th>Вход</th><th>Истекает</th><th>Сеанс</th><th>Действие</th></tr></thead><tbody id="sessionListBody"></tbody></table></div>
       </div>
     </section>
 
@@ -386,6 +405,17 @@
   <div id="webSurface" class="rdp-body"></div>
 </div>
 
+<dialog id="sessionReauthDialog" class="session-reauth-dialog" aria-labelledby="sessionReauthTitle">
+  <form id="sessionReauthForm">
+    <h2 id="sessionReauthTitle">Подтвердите вход</h2>
+    <p>Срок токена истёк. Введите пароль для продолжения работы под пользователем <strong id="sessionReauthUser"></strong>. Открытые подключения не закрываются при отмене.</p>
+    <label for="sessionReauthPassword">Пароль</label>
+    <input id="sessionReauthPassword" type="password" autocomplete="current-password" />
+    <p id="sessionReauthError" role="alert" aria-live="polite"></p>
+    <div class="session-reauth-actions"><button id="sessionReauthCancel" type="button" class="btn-ghost">Отмена</button><button id="sessionReauthSubmit" type="submit" class="btn-primary">Продолжить</button></div>
+  </form>
+</dialog>
+
 <div id="toast" class="toast"></div>
 
 <script src="vendor/ironrdp/bundle.js"></script>
@@ -401,10 +431,18 @@
 <script src="rdp-certificate.js"></script>
 <script src="secret-transport.js"></script>
 <script src="vendor/ssh/bundle.js"></script>
+<script src="action-confirm.js"></script>
 <script src="ssh.js"></script>
 <script src="web-app.js"></script>
 <script src="password-strength.js"></script>
 <script src="connection-journal.js"></script>
+<script src="remembered-session.js"></script>
+<script src="managed-session.js"></script>
+<script src="session-list.js"></script>
+<script src="lock-settings.js"></script>
+<script src="session-reauth.js"></script>
+<script src="lock-token-receiver.js"></script>
+<script src="lock-recovery-gate.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

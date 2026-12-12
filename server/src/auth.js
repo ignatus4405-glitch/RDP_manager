@@ -49,7 +49,10 @@ function authenticateToken(token) {
   if (!payload || !Number.isSafeInteger(payload.sub) || !Number.isSafeInteger(payload.ver)) return null;
   const user = db.prepare('SELECT id, username, role, disabled, must_change_password, token_version FROM users WHERE id = ?').get(payload.sub);
   if (!user || user.disabled || user.token_version !== payload.ver) return null;
-  return { id: user.id, username: user.username, role: user.role, tokenVersion: user.token_version, must_change_password: !!user.must_change_password };
+  // Legacy access tokens have no sid; a present sid must always be valid.
+  const sessionId = payload.sid === undefined ? null : payload.sid;
+  if (payload.sid !== undefined && !require('./auth-session-runtime').sessions.valid(user.id, user.token_version, sessionId)) return null;
+  return { id: user.id, username: user.username, role: user.role, tokenVersion: user.token_version, sessionId, must_change_password: !!user.must_change_password };
 }
 
 /** Middleware: требует действующую учётную запись и актуальный токен */
@@ -59,7 +62,7 @@ function requireAuth(req, res, next) {
   const user = authenticateToken(token);
   if (!user) return res.status(401).json({ error: 'Требуется авторизация' });
   req.user = user;
-  const allowed = (req.method === 'GET' && req.path === '/me') || (req.method === 'POST' && ['/change-password', '/auth/logout'].includes(req.path));
+  const allowed = (req.method === 'GET' && req.path === '/me') || (req.method === 'POST' && ['/change-password', '/auth/logout', '/auth/logout-all'].includes(req.path));
   if (user.must_change_password && !allowed) return res.status(403).json({ error: 'Перед продолжением необходимо сменить пароль.', code: 'PASSWORD_CHANGE_REQUIRED' });
   next();
 }

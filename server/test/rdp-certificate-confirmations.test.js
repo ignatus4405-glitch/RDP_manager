@@ -33,3 +33,12 @@ test('confirmation stores immutable copies of previous trust details', () => {
   assert.equal(item.previous.host, 'old.test');
   assert.equal(item.previous.fingerprint, '11:'.repeat(31)+'11');
 });
+
+test('a certificate challenge cannot be used by another session of the same user', () => {
+  const store = createCertificateConfirmations();
+  const base = {userId:1, tokenVersion:0, sessionId:'session-a', connectionId:2, host:'srv.test', port:3389, fingerprint:'ab'.repeat(32), previous:null, ip:'::1'};
+  const token = store.issue(base);
+  assert.equal(store.consume(token, {...base, sessionId:'session-b'}), null);
+  assert.equal(store.consume(token, base), null);
+  assert.ok(store.consume(store.issue(base), base));
+});

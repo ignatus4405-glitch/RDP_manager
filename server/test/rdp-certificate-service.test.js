@@ -39,3 +39,18 @@ test('probe fails closed for invalid targets, connection errors and missing sock
   assert.deepEqual(await service.inspect(context), {decision:'reject', reason:'probe_failed'});
   mode = 'no-socket'; assert.equal((await service.inspect(context)).reason, 'probe_failed');
 });
+
+test('probe rechecks the specific session after async negotiation', async () => {
+  let valid = true, resolveConnect, inspected = false, closed = false;
+  const service = createRdpCertificateService({
+    lookupUser:() => ({token_version:0}), lookupTarget:() => ({type:'rdp',host:'server',port:3389}),
+    validSession:(user, version, session) => valid && user === 1 && version === 0 && session === 'sid',
+    connect:() => new Promise(resolve => { resolveConnect = resolve; }),
+    trust:{inspect() { inspected = true; }, confirm() { return {ok:true}; }},
+  });
+  const ctx = {userId:1, tokenVersion:0, sessionId:'sid', connectionId:2, ip:'::1'};
+  const pending = service.inspect(ctx);
+  valid = false; resolveConnect({tlsSocket:{destroy() { closed = true; }}});
+  assert.equal((await pending).reason, 'unauthorized'); assert.equal(closed, true); assert.equal(inspected, false);
+  assert.equal(service.confirm(ctx, 'challenge').reason, 'unauthorized');
+});

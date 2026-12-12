@@ -12,6 +12,8 @@ const pkg = require('../package.json');
 test('electron-builder includes ipc-access in the application archive', () => {
   assert.ok(pkg.build.files.includes('ipc-access.js'));
   assert.ok(pkg.build.files.includes('preload-server-manager.js'));
+  for (const file of ['remembered-session-store.js', 'idle-lock-controller.js', 'lock-window.js', 'lock-identity.js', 'lock-coordinator.js', 'locked-session-exit.js', 'lock-ipc.js', 'lock-recovery-guard.js', 'lock-recovery-service.js', 'lock-recovery-ipc.js', 'lock-token-bridge.js', 'native-dialog-guard.js', 'preload-lock.js']) assert.ok(pkg.build.files.includes(file), `${file} missing from package`);
+  assert.ok(pkg.build.files.includes('renderer/**'));
 });
 
 test('archive check catches a missing transitive dependency', async (t) => {

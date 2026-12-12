@@ -2,18 +2,21 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url');
 
-async function harness(manager=false) {
-  const handlers=new Map(), events=new Map(), windows=[];
+async function harness(manager=false, credentialGet=()=>null, options={}) {
+  const handlers=new Map(), events=new Map(), windows=[], recoveryCalls=[];
   class Window extends EventEmitter {
     constructor(options){super();this.options=options;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};this.webContents.send=()=>{};windows.push(this);}
-    loadFile(file){this.webContents.mainFrame.url=pathToFileURL(file).href;}
+    loadFile(file){recoveryCalls.push('window-load');this.webContents.mainFrame.url=pathToFileURL(file).href;}
     isDestroyed(){return false;}
   }
-  const app=new EventEmitter();Object.assign(app,{getPath:()=>'/tmp',getVersion:()=> '1.0.0',isPackaged:false,requestSingleInstanceLock:()=>true,whenReady:()=>Promise.resolve(),quit:()=>{}});
-  const electron={app,BrowserWindow:Window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn),on:(name,fn)=>events.set(name,fn)},shell:{},dialog:{},clipboard:{readText:()=> 'clipboard-test'},safeStorage:{},nativeImage:{},Notification:{},Menu:{}};
+  const app=new EventEmitter();Object.assign(app,{getPath:()=>'/tmp',getVersion:()=> '1.0.0',isPackaged:!!options.packaged,requestSingleInstanceLock:()=>true,whenReady:()=>Promise.resolve(),quit:()=>{}});
+  const powerMonitor=new EventEmitter();powerMonitor.getSystemIdleTime=()=>0;
+  const electron={app,powerMonitor,BrowserWindow:Window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn),on:(name,fn)=>events.set(name,fn)},shell:{},dialog:{},clipboard:{readText:()=> 'clipboard-test'},safeStorage:{},nativeImage:{},Notification:{},Menu:{}};
   const generic=()=>({});
   const stubs={
-    './web-app-view':{createWebAppView:generic}, './local-credentials':{createLocalCredentials:generic},
+    './lock-recovery-service':{createLockRecoveryService:()=>{recoveryCalls.push('create');return {recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},arm:()=>{recoveryCalls.push('arm');return {armed:true,restoreAllowed:true};},close:()=>{recoveryCalls.push('close');return true;}};}},
+    './lock-coordinator':{createLockCoordinator:()=>{recoveryCalls.push('coordinator');return {isLocked:()=>false,isActive:()=>false,noteSecurityEvent:()=>true,securityRevision:()=>0};}},
+    './web-app-view':{createWebAppView:generic}, './local-credentials':{createLocalCredentials:generic}, './remembered-session-store':{createRememberedSessionStore:()=>({get:credentialGet,put:()=>true,remove:()=>true,removeIfSession:()=>true})},
     './rdp-file-writer':{createRdpFileWriter:generic}, './clipboard-file-source':{createClipboardFileSource:generic},
     './rdp-clipboard-receiver':{createClipboardReceiver:generic}, './clipboard-rich':{createRichClipboard:generic},
     './windows-virtual-clipboard':{createWindowsVirtualClipboard:generic}, './windows-layout-hook':{createWindowsLayoutHook:generic},
@@ -22,10 +25,11 @@ async function harness(manager=false) {
   };
   const filename=path.join(__dirname,'../main.js');
   const load=name=>Object.hasOwn(stubs,name)?stubs[name]:name.startsWith('./')?require(path.join(path.dirname(filename),name)):require(name);
-  const fakeProcess={argv:manager?['electron','main','--server-manager']:['electron','main'],platform:'linux',env:{},resourcesPath:'/tmp'};
-  vm.runInNewContext(fs.readFileSync(filename,'utf8'),{require:load,__dirname:path.dirname(filename),process:fakeProcess,console,Buffer,URL,AbortSignal,setInterval:()=>0,clearInterval:()=>{},setImmediate});
+  const fakeProcess={argv:manager?['electron','main','--server-manager']:['electron','main'],platform:'linux',env:options.idleTest?{RDP_MANAGER_TEST_IDLE_LOCK:'1'}:options.recoveryTest?{RDP_MANAGER_TEST_LOCK_RECOVERY:'1'}:{},resourcesPath:'/tmp'};
+  const context=vm.createContext({require:load,__dirname:path.dirname(filename),process:fakeProcess,console,Buffer,URL,AbortSignal,setInterval:()=>0,clearInterval:()=>{},setImmediate});
+  vm.runInContext(fs.readFileSync(filename,'utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
-  return {handlers,events,window:windows[0]};
+  return {handlers,events,window:windows[0],app,recoveryCalls,setLocked:() => vm.runInContext('lockCoordinator = { isLocked: () => true }',context), setCoordinator:mock => { context.lockMock=mock; vm.runInContext('lockCoordinator = lockMock',context); }};
 }
 
 test('all registered invoke handlers reject foreign sender and subframe before their side effects',async()=>{
@@ -42,9 +46,47 @@ test('all registered invoke handlers reject foreign sender and subframe before t
     const valid={sender:window.webContents,senderFrame:window.webContents.mainFrame};
     assert.equal(await handlers.get('app-version')(valid),'1.0.0');
     assert.equal((await handlers.get('update-state')(valid)).phase,'idle');
-    if(!manager) assert.equal(await handlers.get('clipboard-read')(valid),'clipboard-test');
-    else await assert.rejects(async()=>handlers.get('clipboard-read')(valid),/Недопустимый отправитель IPC/);
+    if(!manager) {
+      assert.equal(await handlers.get('clipboard-read')(valid),'clipboard-test');
+      assert.equal(await handlers.get('remembered-session-get')(valid, {}),null);
+    } else {
+      await assert.rejects(async()=>handlers.get('clipboard-read')(valid),/Недопустимый отправитель IPC/);
+      await assert.rejects(async()=>handlers.get('remembered-session-get')(valid, {}),/Недопустимый отправитель IPC/);
+      await assert.rejects(async()=>handlers.get('remembered-session-put')(valid, {}, {}),/Недопустимый отправитель IPC/);
+      await assert.rejects(async()=>handlers.get('remembered-session-remove')(valid, {}),/Недопустимый отправитель IPC/);
+    }
     window.webContents.mainFrame.url='https://example.invalid/';
     await assert.rejects(async()=>handlers.get('app-version')(valid),/Недопустимый отправитель IPC/);
   }
+});
+
+test('locked main frame cannot launch applications or access protected credential stores',async()=>{
+ const {handlers,window,setLocked}=await harness(false);const event={sender:window.webContents,senderFrame:window.webContents.mainFrame};setLocked();
+ for(const name of ['launch-connection','web-app-open','ssh-open','ssh-write','ssh-properties-save','local-credentials-get','local-credentials-put','local-credentials-remove','remembered-session-get','remembered-session-put','remembered-session-remove','open-external']) {
+   await assert.rejects(async()=>handlers.get(name)(event,{}),/Приложение заблокировано/,`${name} allowed a locked caller`);
+ }
+ // Data-transfer channels are not blanket-blocked, to avoid breaking active RDP transfers.
+ assert.equal(await handlers.get('clipboard-read')(event),'clipboard-test');
+});
+
+test('a delayed credential response cannot cross a lock and unlock transition',async()=>{
+ let resolve;const a=await harness(false,()=>new Promise(r=>{resolve=r;}));let revision=1;
+ a.setCoordinator({isLocked:()=>false,securityRevision:()=>revision});
+ const event={sender:a.window.webContents,senderFrame:a.window.webContents.mainFrame};
+ const pending=a.handlers.get('remembered-session-get')(event,{});revision++;resolve({refreshToken:'secret'});
+ await assert.rejects(pending,/Состояние блокировки изменилось/);
+});
+
+test('recovery test mode arms before client load and is impossible in packaged builds',async()=>{
+ const testApp=await harness(false,()=>null,{recoveryTest:true});assert.deepEqual(testApp.recoveryCalls.slice(0,3),['create','arm','window-load']);
+ const event={sender:testApp.window.webContents,senderFrame:testApp.window.webContents.mainFrame};
+ assert.equal((await testApp.handlers.get('lock-recovery-status')(event)).enabled,true);testApp.app.emit('before-quit');assert.equal(testApp.recoveryCalls.at(-1),'close');
+ const packaged=await harness(false,()=>null,{recoveryTest:true,packaged:true});assert.deepEqual(packaged.recoveryCalls,['window-load']);
+ const packagedEvent={sender:packaged.window.webContents,senderFrame:packaged.window.webContents.mainFrame};assert.equal((await packaged.handlers.get('lock-recovery-status')(packagedEvent)).enabled,false);
+});
+
+test('idle-lock test mode creates coordinator before window but is disabled in packaged builds',async()=>{
+ const app=await harness(false,()=>null,{idleTest:true});assert.deepEqual(app.recoveryCalls.slice(0,4),['create','arm','coordinator','window-load']);
+ const event={sender:app.window.webContents,senderFrame:app.window.webContents.mainFrame};assert.equal((await app.handlers.get('lock-recovery-status')(event)).lockEnabled,true);
+ const packaged=await harness(false,()=>null,{idleTest:true,packaged:true});assert.deepEqual(packaged.recoveryCalls,['window-load']);
 });

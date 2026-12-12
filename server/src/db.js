@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS security_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  idle_lock_minutes INTEGER NOT NULL DEFAULT 15 CHECK (idle_lock_minutes BETWEEN 1 AND 1440)
+);
+INSERT OR IGNORE INTO security_settings (id, idle_lock_minutes) VALUES (1, 15);
+
 CREATE TABLE IF NOT EXISTS login_journal (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   occurred_at INTEGER NOT NULL,
