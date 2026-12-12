@@ -3,7 +3,7 @@
  * RDP Manager — главный процесс Electron.
  * Окно приложения + безопасный запуск внешних программ (mstsc / AnyDesk / RustDesk).
  */
-const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, ClipboardItem, safeStorage, Tray, Menu, nativeImage, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, ClipboardItem, safeStorage, Tray, Menu, nativeImage, Notification, net, powerMonitor } = require('electron');
 const { spawn, execFile, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -15,6 +15,15 @@ const { createUpdateController } = require('./update-controller');
 const { createWindowsUpdateLauncher } = require('./windows-update-launcher');
 const { requireWindowFrame, protectLocalWindow, validateLaunchConnection } = require('./ipc-access');
 const { createLocalCredentials } = require('./local-credentials');
+const { createRememberedSessionStore } = require('./remembered-session-store');
+const { createLockTokenBridge } = require('./lock-token-bridge');
+const { createNativeDialogGuard } = require('./native-dialog-guard');
+const { createIsolatedDialog } = require('./isolated-dialog');
+const { registerLockIpc } = require('./lock-ipc');
+const { registerRecoveryIpc } = require('./lock-recovery-ipc');
+const { createLockRecoveryService } = require('./lock-recovery-service');
+const { createLockCoordinator } = require('./lock-coordinator');
+const { createLockedSessionExit } = require('./locked-session-exit');
 const { createRdpFileWriter } = require('./rdp-file-writer');
 const { createClipboardFileSource } = require('./clipboard-file-source');
 const { createClipboardReceiver, clipboardFingerprint } = require('./rdp-clipboard-receiver');
@@ -23,14 +32,26 @@ const { createWindowsVirtualClipboard } = require('./windows-virtual-clipboard')
 const { createWindowsLayoutHook } = require('./windows-layout-hook');
 const { createSshSession } = require('./ssh-session');
 const { createWebAppView } = require('./web-app-view');
-const webAppView = createWebAppView(() => mainWindow);
+// Prototype uses a disposable process on Windows only in the explicit dev test.
+// Packaged clients retain existing dialogs until real Windows validation.
+const dialogBackend = process.platform === 'win32' && !app.isPackaged && process.env.RDP_MANAGER_TEST_IDLE_LOCK === '1' ? createIsolatedDialog() : dialog;
+const nativeDialogs = createNativeDialogGuard(dialogBackend);
+const webAppView = createWebAppView(() => mainWindow, undefined, nativeDialogs);
 const localCredentials = createLocalCredentials({ safeStorage, directory: path.join(app.getPath('userData'), 'local-credentials') });
+const rememberedSessions = createRememberedSessionStore({ safeStorage, directory: path.join(app.getPath('userData'), 'remembered-sessions') });
 
 // electron-updater (auto-update from GitHub Releases). В dev-режиме не используется.
 let autoUpdater = null;
 try { ({ autoUpdater } = require('electron-updater')); } catch { autoUpdater = null; }
 
 let mainWindow = null;
+// Kept disabled until native-dialog and window-lifecycle behavior is verified.
+let lockCoordinator = null;
+// Recovery service remains inactive until full lifecycle integration is ready.
+let lockRecoveryService = null;
+let retainRecoveryOnExit = false;
+// Dormant until the lock controller is integrated; only the main frame may acknowledge.
+const lockTokenBridge = createLockTokenBridge({getMainWindow:() => mainWindow});
 let serverManagerWindow = null;
 let serverManagerTray = null;
 let allowServerManagerQuit = false;
@@ -38,7 +59,7 @@ const serverManagerMode = process.argv.includes('--server-manager');
 const serverManagerStartInTray = process.argv.includes('--server-manager-tray');
 const fileWriter = createRdpFileWriter({
   choosePath: async (name) => {
-    const result = await dialog.showSaveDialog(mainWindow, { title: 'Сохранить файл из RDP', defaultPath: String(name) });
+    const result = await nativeDialogs.showSaveDialog(mainWindow, { title: 'Сохранить файл из RDP', defaultPath: String(name) });
     return result.canceled ? null : result.filePath;
   },
 });
@@ -65,11 +86,11 @@ const sshSession = createSshSession({
   emit: (event) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ssh-event', event); },
   verifyHost: async ({ host, port, fingerprint }) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
-    const result = await dialog.showMessageBox(mainWindow, { type: 'warning', title: 'Проверка ключа SSH-сервера', message: `Сверьте ключ сервера ${host}:${port}`, detail: `${fingerprint}\n\nСверьте отпечаток по доверенному каналу. Если он отличается или неизвестен — отмените подключение. Ключ подтверждается отдельно при каждом подключении.`, buttons: ['Отмена', 'Ключ совпадает'], defaultId: 0, cancelId: 0, noLink: true });
+    const result = await nativeDialogs.showMessageBox(mainWindow, { type: 'warning', title: 'Проверка ключа SSH-сервера', message: `Сверьте ключ сервера ${host}:${port}`, detail: `${fingerprint}\n\nСверьте отпечаток по доверенному каналу. Если он отличается или неизвестен — отмените подключение. Ключ подтверждается отдельно при каждом подключении.`, buttons: ['Отмена', 'Ключ совпадает'], defaultId: 0, cancelId: 0, noLink: true });
     return result.response === 1;
   },
-  chooseUpload: async () => { const result = await dialog.showOpenDialog(mainWindow, { title: 'Выберите файл для загрузки по SFTP', properties: ['openFile'] }); return result.canceled ? null : result.filePaths[0]; },
-  chooseDownload: async (name) => { const result = await dialog.showSaveDialog(mainWindow, { title: 'Сохранить файл SFTP', defaultPath: name }); return result.canceled ? null : result.filePath; },
+  chooseUpload: async () => { const result = await nativeDialogs.showOpenDialog(mainWindow, { title: 'Выберите файл для загрузки по SFTP', properties: ['openFile'] }); return result.canceled ? null : result.filePaths[0]; },
+  chooseDownload: async (name) => { const result = await nativeDialogs.showSaveDialog(mainWindow, { title: 'Сохранить файл SFTP', defaultPath: name }); return result.canceled ? null : result.filePath; },
   readClipboardFiles: async () => {
     const items = await clipboard.read();
     const item = items.find((entry) => entry.types.includes('text/uri-list'));
@@ -80,7 +101,7 @@ const sshSession = createSshSession({
     if (urls.length > 128) throw new Error('За один раз можно вставить до 128 файлов.');
     return urls.map((url) => fileURLToPath(url));
   },
-  confirmDelete: async ({ side, target, directory }) => (await dialog.showMessageBox(mainWindow, { type: 'warning', title: 'Удаление', message: `Удалить ${directory ? 'пустую папку' : 'объект'}?`, detail: `${side === 'local' ? 'На компьютере' : 'На сервере'}: ${target}\n\nУдаление необратимо. Непустые папки не удаляются.`, buttons: ['Отмена', 'Удалить'], defaultId: 0, cancelId: 0, noLink: true })).response === 1,
+  confirmDelete: async ({ side, target, directory }) => (await nativeDialogs.showMessageBox(mainWindow, { type: 'warning', title: 'Удаление', message: `Удалить ${directory ? 'пустую папку' : 'объект'}?`, detail: `${side === 'local' ? 'На компьютере' : 'На сервере'}: ${target}\n\nУдаление необратимо. Непустые папки не удаляются.`, buttons: ['Отмена', 'Удалить'], defaultId: 0, cancelId: 0, noLink: true })).response === 1,
   stageFile: async (name) => {
     const dir = await fs.promises.mkdtemp(path.join(app.getPath('temp'), 'rdpm-sftp-'));
     let retained = false;
@@ -88,7 +109,7 @@ const sshSession = createSshSession({
   },
   publishFile: async (file) => { await clipboard.write([new ClipboardItem({ 'text/uri-list': new Blob([pathToFileURL(file).href + '\r\n'], { type: 'text/uri-list' }) })]); },
   localStart: app.getPath('documents'),
-  confirmOverwrite: async (target, location = 'remote') => (await dialog.showMessageBox(mainWindow, { type: 'warning', title: 'Файл уже существует', message: location === 'local' ? 'Перезаписать локальный файл?' : 'Перезаписать удалённый файл?', detail: target, buttons: ['Отмена', 'Перезаписать'], defaultId: 0, cancelId: 0, noLink: true })).response === 1,
+  confirmOverwrite: async (target, location = 'remote') => (await nativeDialogs.showMessageBox(mainWindow, { type: 'warning', title: 'Файл уже существует', message: location === 'local' ? 'Перезаписать локальный файл?' : 'Перезаписать удалённый файл?', detail: target, buttons: ['Отмена', 'Перезаписать'], defaultId: 0, cancelId: 0, noLink: true })).response === 1,
 });
 const SERVER_SERVICE_NAME = 'RDPManagerServer';
 const GH_REPO = 'ignatus4405-glitch/RDP_manager';
@@ -413,7 +434,7 @@ function initAutoUpdates() {
 }
 
 /* ---------- IPC ---------- */
-ipcMain.handle('launch-connection', (event, conn) => { requireClientWindow(event); return launchConnection(validateLaunchConnection(conn)); });
+ipcMain.handle('launch-connection', (event, conn) => { requireInteractiveClient(event); return launchConnection(validateLaunchConnection(conn)); });
 ipcMain.handle('app-version', (event) => { requireTrustedWindow(event); return app.getVersion(); });
 /* Клипборд главного процесса: надёжно работает без разрешений renderer'а */
 ipcMain.handle('clipboard-read', (event) => { requireClientWindow(event); return clipboard.readText(); });
@@ -421,10 +442,27 @@ ipcMain.handle('clipboard-write', async (event, text) => { requireClientWindow(e
 function requireClientWindow(event) {
   requireWindowFrame(event, mainWindow, path.join(__dirname, 'renderer', 'index.html'));
 }
+function requireInteractiveClient(event) {
+  requireClientWindow(event);
+  if (lockCoordinator?.isLocked()) throw new Error('Приложение заблокировано.');
+}
+// Awaited credential operations must not deliver secrets if a lock started
+// (even if it was subsequently unlocked) while storage was being accessed.
+async function runInteractiveClient(event, operation) {
+  requireInteractiveClient(event);
+  const coordinator = lockCoordinator;
+  const revision = coordinator?.securityRevision();
+  const result = await operation();
+  requireInteractiveClient(event);
+  if (coordinator !== lockCoordinator || revision !== coordinator?.securityRevision()) throw new Error('Состояние блокировки изменилось.');
+  return result;
+}
 function requireTrustedWindow(event) {
   if (serverManagerWindow && event.sender === serverManagerWindow.webContents) return requireServerManager(event);
   return requireClientWindow(event);
 }
+registerLockIpc({ipcMain, getCoordinator:() => lockCoordinator, requireClientWindow});
+registerRecoveryIpc({ipcMain, getService:() => lockRecoveryService, requireInteractiveClient, getCoordinator:() => lockCoordinator});
 ipcMain.on('rdp-layout-focus', (event, focused, token) => {
   try { requireClientWindow(event); } catch { return; }
   if (!focused || !Number.isSafeInteger(token) || process.platform !== 'win32' || !mainWindow.isFocused() || !fs.existsSync(layoutHookExecutable)) { layoutFocusToken = null; layoutHook.stop(); return; }
@@ -433,17 +471,19 @@ ipcMain.on('rdp-layout-focus', (event, focused, token) => {
   const hwnd = handle.length === 8 ? handle.readBigUInt64LE() : BigInt(handle.readUInt32LE());
   layoutHook.start(hwnd);
 });
-ipcMain.handle('web-app-open', (event, options) => { requireClientWindow(event); return webAppView.open(options); });
+ipcMain.handle('idle-lock-token-ack', (event, id, accepted) => { requireClientWindow(event); return lockTokenBridge.acknowledge(event, id, accepted); });
+ipcMain.handle('web-app-open', (event, options) => { requireInteractiveClient(event); return webAppView.open(options); });
 ipcMain.handle('web-app-close', (event, id) => { requireClientWindow(event); if (typeof id === 'string') webAppView.close(id); });
+ipcMain.handle('web-app-set-locked', (event, locked) => { requireClientWindow(event); webAppView.setLocked(locked, 'reauth'); });
 ipcMain.handle('web-app-bounds', (event, id, rect) => { requireClientWindow(event); webAppView.bounds(id, rect); });
 ipcMain.handle('web-app-action', (event, id, command) => { requireClientWindow(event); webAppView.action(id, command); });
-ipcMain.handle('ssh-open', (event, options) => { requireClientWindow(event); return sshSession.open(options); });
+ipcMain.handle('ssh-open', (event, options) => { requireInteractiveClient(event); return sshSession.open(options); });
 ipcMain.handle('ssh-close', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.close(id); });
-ipcMain.handle('ssh-write', (event, id, data) => { requireClientWindow(event); return sshSession.write(id, data); });
+ipcMain.handle('ssh-write', (event, id, data) => { requireInteractiveClient(event); return sshSession.write(id, data); });
 ipcMain.handle('ssh-resize', (event, id, cols, rows) => { requireClientWindow(event); return sshSession.resize(id, cols, rows); });
 ipcMain.handle('ssh-list', (event, id, directory) => { requireClientWindow(event); return sshSession.list(id, directory); });
 ipcMain.handle('ssh-properties-open', (event, id, side, dir, name) => { requireClientWindow(event); return sshSession.propertiesOpen(id, side, dir, name); });
-ipcMain.handle('ssh-properties-save', (event, id, token, changes) => { requireClientWindow(event); return sshSession.propertiesSave(id, token, changes); });
+ipcMain.handle('ssh-properties-save', (event, id, token, changes) => { requireInteractiveClient(event); return sshSession.propertiesSave(id, token, changes); });
 ipcMain.handle('ssh-properties-reset', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.propertiesReset(id); });
 ipcMain.handle('ssh-operate', (event, id, side, directory, name, action, value) => { requireClientWindow(event); return sshSession.operate(id, side, directory, name, action, value); });
 ipcMain.handle('ssh-editor-open', (event, id, side, dir, name) => { requireClientWindow(event); return sshSession.editorOpen(id, side, dir, name); });
@@ -494,15 +534,19 @@ ipcMain.handle('rdp-file-begin', (event, name) => {
 ipcMain.handle('rdp-file-write', (event, id, chunk) => { requireClientWindow(event); return fileWriter.write(id, chunk); });
 ipcMain.handle('rdp-file-finish', (event, id) => { requireClientWindow(event); return fileWriter.finish(id); });
 ipcMain.handle('rdp-file-cancel', (event, id) => { requireClientWindow(event); return fileWriter.cancel(id); });
-ipcMain.handle('local-credentials-get', (event, scope) => { requireClientWindow(event); return localCredentials.get(scope); });
-ipcMain.handle('local-credentials-put', (event, scope, value) => { requireClientWindow(event); return localCredentials.put(scope, value); });
-ipcMain.handle('local-credentials-remove', (event, scope) => { requireClientWindow(event); return localCredentials.remove(scope); });
+ipcMain.handle('local-credentials-get', (event, scope) => { return runInteractiveClient(event, () => localCredentials.get(scope)); });
+ipcMain.handle('local-credentials-put', (event, scope, value) => { return runInteractiveClient(event, () => localCredentials.put(scope, value)); });
+ipcMain.handle('local-credentials-remove', (event, scope) => { return runInteractiveClient(event, () => localCredentials.remove(scope)); });
+ipcMain.handle('remembered-session-get', (event, scope) => { return runInteractiveClient(event, () => rememberedSessions.get(scope)); });
+ipcMain.handle('remembered-session-put', (event, scope, value) => { return runInteractiveClient(event, () => rememberedSessions.put(scope, value)); });
+ipcMain.handle('remembered-session-remove', (event, scope) => { return runInteractiveClient(event, () => rememberedSessions.remove(scope)); });
 ipcMain.handle('update-state', (event) => { requireTrustedWindow(event); return updateController.getState(); });
 ipcMain.handle('update-check', (event) => { requireTrustedWindow(event); return updateController.check(); });
 ipcMain.handle('update-install', async (event) => {
   requireTrustedWindow(event);
   if (updateController.getState().phase !== 'ready') return { ok: false, message: 'Обновление ещё не загружено.' };
-  const { response } = await dialog.showMessageBox(serverManagerWindow || mainWindow, {
+  const prompt = serverManagerWindow ? dialog : nativeDialogs;
+  const { response } = await prompt.showMessageBox(serverManagerWindow || mainWindow, {
     type: 'question', title: 'Установка обновления',
     message: 'Установить обновление сейчас?',
     detail: 'Подтвердите запрос Windows на запуск установщика. После запуска приложение закроется; завершите установку в появившемся окне. При обновлении сервера служба будет временно остановлена. Сохраните работу и закройте другие окна RDP Manager.',
@@ -514,7 +558,7 @@ ipcMain.handle('update-install', async (event) => {
   return { ok: started, message: started ? undefined : 'Установка уже запускается или обновление недоступно.' };
 });
 ipcMain.handle('open-external', (event, url) => {
-  requireClientWindow(event);
+  requireInteractiveClient(event);
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
   return Promise.resolve();
 });
@@ -557,6 +601,44 @@ app.whenReady().then(() => {
     createServerManagerTray();
     initAutoUpdates();
   } else {
+    // Development-only test harness; never enabled in packaged builds. The
+    // Idle locking requires a separate explicit test flag.
+    if (!app.isPackaged && (process.env.RDP_MANAGER_TEST_LOCK_RECOVERY === '1' || process.env.RDP_MANAGER_TEST_IDLE_LOCK === '1')) {
+      lockRecoveryService = createLockRecoveryService({
+        directory:path.join(app.getPath('userData'), 'lock-recovery-test'),
+        fetch:(...args) => net.fetch(...args),
+        isLocked:() => !!lockCoordinator?.isLocked(),
+        securityRevision:() => lockCoordinator?.securityRevision() ?? 0,
+        mayClose:() => !retainRecoveryOnExit && !lockCoordinator?.isLocked(),
+      });
+      lockRecoveryService.arm();
+      if (process.env.RDP_MANAGER_TEST_IDLE_LOCK === '1') {
+        // Development-only. Native modal windows are not yet known to be
+        // hidden on Windows: this is NOT production protection.
+        const lockedExit = createLockedSessionExit({
+          platform:process.platform, rememberedSessions,
+          quit:async (_status, isCurrent) => {
+            if (!isCurrent()) return false;
+            // Keep the recovery marker even after a confirmed server logout:
+            // sessionStorage must never silently bypass the locked exit.
+            retainRecoveryOnExit = true;
+            app.exit(0);
+            return true;
+          },
+        });
+        lockCoordinator = createLockCoordinator({
+          fetch:(...args) => net.fetch(...args), powerMonitor, BrowserWindow,
+          getMainWindow:() => mainWindow, webAppView, dialogGuard:nativeDialogs,
+          recoveryGuard:{isArmed:() => lockRecoveryService.recoveryGuard.isArmed(), bindIdentity:identity => lockRecoveryService.recoveryGuard.bindIdentity(identity)},
+          installToken:lockTokenBridge.install, cancelInstall:lockTokenBridge.cancel,
+          cancelInteractions:() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('idle-lock-interaction-cancel'); },
+          exitSession:context => lockedExit.run(context), cancelExit:lockedExit.cancel,
+          onError:() => console.warn('Тестовая блокировка: ошибка защищённого окна.'),
+        });
+        powerMonitor.on('lock-screen', () => lockCoordinator.noteSecurityEvent('system-lock'));
+        powerMonitor.on('suspend', () => lockCoordinator.noteSecurityEvent('suspend'));
+      }
+    }
     createWindow();
     initAutoUpdates();
   }
@@ -567,6 +649,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  if (lockRecoveryService) lockRecoveryService.close();
   for (const dir of sftpClipboardDirectories) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
   sftpClipboardDirectories.clear();
   allowServerManagerQuit = true;

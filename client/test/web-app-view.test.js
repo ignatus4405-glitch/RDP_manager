@@ -17,7 +17,7 @@ function setup() {
     getURL() { return this.url; }
     async executeJavaScriptInIsolatedWorld(id, scripts) { this.code.push({ id, scripts }); return true; }
   }
-  class View { constructor(options) { this.options = options; this.webContents = new Contents(); views.push(this); } setBounds(bounds) { this.rect = bounds; } }
+  class View { constructor(options) { this.options = options; this.webContents = new Contents(); views.push(this); } setBounds(bounds) { this.rect = bounds; } setVisible(value) { this.visible = value; } }
   const app = new EventEmitter(); const prompts = []; let answer = async () => ({ response: 0 });
   const electron = { app, dialog: { showMessageBox: async (_win, options) => { prompts.push(options); return answer(); } }, WebContentsView: View, session: { fromPartition(name) { const ses = new EventEmitter(); ses.name = name; ses.webRequest = { onBeforeRequest(cb) { ses.filter = cb; }, onErrorOccurred(cb) { ses.error = cb; }, onCompleted(cb) { ses.completed = cb; } }; ses.setPermissionRequestHandler = (cb) => { ses.permission = cb; }; ses.setPermissionCheckHandler = (cb) => { ses.check = cb; }; ses.clearStorageData = async () => { ses.cleared = true; }; sessions.push(ses); return ses; } } };
   const win = { isDestroyed: () => false, contentView: { addChildView() {}, removeChildView() {} }, getContentSize: () => [800, 600], webContents: { send(_name, data) { reports.push(data); } } };
@@ -80,4 +80,27 @@ test('certificate rejection and closing or navigating during confirmation never 
   req = certificateRequest(app, wc, 'https://example.com/'); const req2 = certificateRequest(app, wc, 'https://example.com/file'); await new Promise(setImmediate); assert.equal(prompts.length, 2);
   wc.emit('did-start-navigation', {}, '', false, true); resolve({ response: 1 }); assert.equal(await req.result, false); assert.equal(await req2.result, false);
   req = certificateRequest(app, wc, 'https://example.com/'); await new Promise(setImmediate); manager.close(); resolve({ response: 1 }); assert.equal(await req.result, false);
+});
+
+test('locking hides native web view without closing it and rejects input or certificate approvals', async () => {
+  const { manager, views, sessions, app, setAnswer } = setup();
+  const {id} = manager.open(options), view=views[0], wc=view.webContents;
+  let resolve; setAnswer(()=>new Promise(r=>{resolve=r;}));
+  const pending=certificateRequest(app,wc,'https://example.com/'); await new Promise(setImmediate);
+  manager.setLocked(true); assert.equal(view.visible,false); assert.equal(wc.destroyed,undefined); assert.equal(sessions[0].cleared,undefined);
+  assert.throws(()=>manager.open(options),/заблокировано/);
+  wc.emit('did-finish-load'); await new Promise(setImmediate); assert.equal(wc.code.length,0);
+  resolve({response:1}); assert.equal(await pending.result,false);
+  const blocked=certificateRequest(app,wc,'https://example.com/'); assert.equal(await blocked.result,false);
+  manager.action(id,'reload'); manager.setLocked(false); assert.equal(view.visible,true); assert.equal(wc.destroyed,undefined);
+  wc.emit('did-finish-load'); await new Promise(setImmediate); assert.equal(wc.code.length,0);
+  manager.close(); assert.equal(wc.destroyed,true);
+});
+
+test('finishing reauthentication cannot reveal a web view hidden by idle lock', () => {
+  const {manager,views}=setup();manager.open(options);
+  manager.setLocked(true,'reauth');manager.setLocked(true,'idle-lock');assert.equal(views[0].visible,false);
+  manager.setLocked(false,'reauth');assert.equal(views[0].visible,false);
+  assert.throws(()=>manager.open(options),/заблокировано/);
+  manager.setLocked(false,'idle-lock');assert.equal(views[0].visible,true);manager.close();
 });

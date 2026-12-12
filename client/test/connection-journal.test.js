@@ -10,7 +10,7 @@ const auditCode = app.slice(app.indexOf('window.connectionAudit ='), app.indexOf
 test('connection lifecycle reports in order even when connection closes before start returns', async () => {
   let resolveStart; const calls = [];
   const user = { role: 'employee' }, state = { token: 't', user, serverUrl: 'https://server' };
-  const ctx = vm.createContext({ window: {}, state, AbortSignal, toast() {}, fetch: async (url, opts) => {
+  const ctx = vm.createContext({ window: {}, state, AbortSignal, managedSession:{epoch:()=>0, isClosing:()=>false, refresh:async()=>false}, toast() {}, fetch: async (url, opts) => {
     calls.push({ url, body: JSON.parse(opts.body) });
     if (url.endsWith('/start')) return new Promise(resolve => { resolveStart = resolve; });
     return { ok: true, json: async () => ({ ok: true }) };
@@ -27,7 +27,7 @@ test('connection lifecycle reports in order even when connection closes before s
 
 test('failure after connection is recorded as end; external launch stays unknown', async () => {
   const calls = [], state = { token: 't', user: {}, serverUrl: '' };
-  const ctx = vm.createContext({ window: {}, state, AbortSignal, toast() {}, fetch: async (url, opts) => { calls.push(JSON.parse(opts.body)); return { ok: true, json: async () => url.endsWith('/start') ? { id: 9 } : {} }; } });
+  const ctx = vm.createContext({ window: {}, state, AbortSignal, managedSession:{epoch:()=>0, isClosing:()=>false, refresh:async()=>false}, toast() {}, fetch: async (url, opts) => { calls.push(JSON.parse(opts.body)); return { ok: true, json: async () => url.endsWith('/start') ? { id: 9 } : {} }; } });
   vm.runInContext(auditCode, ctx);
   const a = ctx.window.connectionAudit.start({ id: 1 }); a.connected(); a.failed();
   const b = ctx.window.connectionAudit.start({ id: 2 }); b.unknown(); b.ended();

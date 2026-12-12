@@ -8,15 +8,15 @@ const PROBE_X224 = Buffer.from('030000130ee000000000000100080003000000', 'hex');
 // A request adapter must authenticate every call and derive user/token/peer
 // from the server-side session, never from JSON. The service re-resolves both
 // the account and the selected DB connection after asynchronous network I/O.
-function createRdpCertificateService({ lookupUser, lookupTarget, connect, trust, maxConcurrent = 8 }) {
-  if (typeof lookupUser !== 'function' || typeof lookupTarget !== 'function' || typeof connect !== 'function' || !trust ||
+function createRdpCertificateService({ lookupUser, lookupTarget, connect, trust, validSession = () => true, maxConcurrent = 8 }) {
+  if (typeof validSession !== 'function' || typeof lookupUser !== 'function' || typeof lookupTarget !== 'function' || typeof connect !== 'function' || !trust ||
       !Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) throw new TypeError('Invalid certificate service dependencies');
   let active = 0;
   function validIdentity(ctx) {
     if (!ctx || !Number.isSafeInteger(ctx.userId) || ctx.userId < 1 || !Number.isSafeInteger(ctx.tokenVersion) || ctx.tokenVersion < 0 ||
         !Number.isSafeInteger(ctx.connectionId) || ctx.connectionId < 1 || typeof ctx.ip !== 'string' || !ctx.ip) return false;
     const user = lookupUser(ctx.userId);
-    return !!user && !user.disabled && !user.must_change_password && user.token_version === ctx.tokenVersion;
+    return !!user && !user.disabled && !user.must_change_password && user.token_version === ctx.tokenVersion && validSession(ctx.userId, ctx.tokenVersion, ctx.sessionId);
   }
   function currentTarget(ctx) {
     const row = lookupTarget(ctx.connectionId);

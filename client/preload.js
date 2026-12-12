@@ -24,8 +24,30 @@ contextBridge.exposeInMainWorld('rdpManager', {
     put: (scope, value) => ipcRenderer.invoke('local-credentials-put', scope, value),
     remove: (scope) => ipcRenderer.invoke('local-credentials-remove', scope),
   },
+  rememberedSession: {
+    get: scope => ipcRenderer.invoke('remembered-session-get', scope),
+    put: (scope, value) => ipcRenderer.invoke('remembered-session-put', scope, value),
+    remove: scope => ipcRenderer.invoke('remembered-session-remove', scope),
+  },
+  lockRecovery: {
+    status: () => ipcRenderer.invoke('lock-recovery-status'),
+    bind: (server, token) => ipcRenderer.invoke('lock-recovery-bind', server, token),
+    activate: (server, token) => ipcRenderer.invoke('lock-recovery-activate', server, token),
+    confirmPassword: password => ipcRenderer.invoke('lock-recovery-confirm-password', password),
+    endSession: () => ipcRenderer.invoke('idle-lock-session-stop'),
+    updatePolicy: token => ipcRenderer.invoke('idle-lock-session-policy', token),
+  },
+  lockInteraction: {
+    revision: () => ipcRenderer.invoke('idle-lock-interaction-revision'),
+    onLock: cb => bindChannel('idle-lock-interaction-cancel', cb),
+  },
+  lockToken: {
+    onInstall: cb => bindChannel('idle-lock-install-token', cb),
+    acknowledge: (id, accepted) => ipcRenderer.invoke('idle-lock-token-ack', id, accepted),
+  },
   webApp: {
     open: (options) => ipcRenderer.invoke('web-app-open', options),
+    setLocked: locked => ipcRenderer.invoke('web-app-set-locked', locked),
     close: (id) => ipcRenderer.invoke('web-app-close', id),
     bounds: (id, rect) => ipcRenderer.invoke('web-app-bounds', id, rect),
     action: (id, command) => ipcRenderer.invoke('web-app-action', id, command),

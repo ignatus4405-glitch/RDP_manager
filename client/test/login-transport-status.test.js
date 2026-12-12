@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../renderer/app.js'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8');
-const init = source.slice(source.indexOf("$('serverUrl').value = state.serverUrl;"), source.indexOf('async function doLogin()'));
+const init = source.slice(source.indexOf("$('serverUrl').value = state.serverUrl;"), source.indexOf('async function checkServerBeforeLogin'));
 
 test('login transport status updates for saved and edited addresses', () => {
   const listeners = {};

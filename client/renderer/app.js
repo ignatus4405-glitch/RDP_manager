@@ -18,27 +18,117 @@ const state = {
   currentDocId: null,
 };
 
+// When recovery is active, startup and every new server session must be
+// checked before the renderer shows protected content.
+const recoveryGate = window.createLockRecoveryGate
+  ? window.createLockRecoveryGate({bridge:window.rdpManager?.lockRecovery})
+  : {initialize:async()=>({restoreAllowed:!window.rdpManager?.lockRecovery}), bind:async()=>({ok:!window.rdpManager?.lockRecovery,cleared:false}), activate:async()=>!window.rdpManager?.lockRecovery, updatePolicy:async()=>false, endSession:async()=>false};
+
+const remembered = window.createRememberedSession({
+  store: window.rdpManager?.platform === 'win32' ? window.rdpManager?.rememberedSession : null,
+  storage: localStorage,
+});
+const managedSession = window.createManagedSession({
+  persistence: {
+    beforeRefresh: binding => remembered.take(binding),
+    afterRefresh: (saved, data) => remembered.save(saved.scope, data),
+    onError: () => toast('Не удалось безопасно сохранить вход. После перезапуска может потребоваться пароль.', true),
+  },
+  fetch: (...args) => fetch(...args),
+  getToken: () => state.token,
+  setToken(token, id) {
+    state.token = token;
+    if (token) sessionStorage.setItem('rdp_token', token); else sessionStorage.removeItem('rdp_token');
+    if (id) sessionStorage.setItem('rdp_session_id', id); else sessionStorage.removeItem('rdp_session_id');
+  },
+});
+if (state.token && sessionStorage.getItem('rdp_session_id')) {
+  // Persisted refresh is recovered separately through protected storage.
+  managedSession.replace(state.serverUrl, {token:state.token, session_id:sessionStorage.getItem('rdp_session_id')});
+}
+
+// A confirmation must not authorize an action after the account/server changed.
+async function confirmCurrentAction(message) {
+  const user = state.user, server = state.serverUrl, epoch = managedSession.epoch();
+  return !!user && await window.confirmAction(message) && state.user === user && state.serverUrl === server && managedSession.epoch() === epoch && !managedSession.isClosing();
+}
+
+const sessionListUI = window.createSessionListUI({
+  document, api, identity: () => ({user:state.user, server:state.serverUrl, epoch:managedSession.epoch()}),
+  confirm: window.confirmAction, onCurrentRevoked: () => logout(),
+});
+
+const lockSettingsUI = window.createLockSettingsUI?.({
+  document, api, identity: () => ({user:state.user, server:state.serverUrl, epoch:managedSession.epoch()}),
+  onSaved: () => recoveryGate.updatePolicy(state.token),
+});
+
+const sessionReauth = window.createSessionReauth({
+  document, fetch:(...args) => fetch(...args),
+  identity: () => ({
+    token:state.token, server:state.serverUrl, epoch:managedSession.epoch(), sessionId:managedSession.sessionId(),
+    username:state.user?.username || sessionStorage.getItem('rdp_session_username'),
+    userId:state.user?.id || Number(sessionStorage.getItem('rdp_session_user_id')) || null,
+    closing:managedSession.isClosing(),
+  }),
+  accept:(data, snapshot) => managedSession.acceptReauth(data, snapshot),
+  conceal: async () => {
+    if (window.rdpManager?.webApp?.setLocked) await window.rdpManager.webApp.setLocked(true);
+    else if (!$('webOverlay').classList.contains('hidden')) throw new Error('Не удалось скрыть встроенное веб-приложение.');
+  },
+  reveal: async () => { if (window.rdpManager?.webApp?.setLocked) await window.rdpManager.webApp.setLocked(false); },
+});
+
+// The main process only sends a verified lock token. Reject delivery if the
+// renderer has changed sessions while the lock window was visible.
+if (window.rdpManager?.lockToken && window.createLockTokenReceiver) {
+  const receiveLockToken = window.createLockTokenReceiver({
+    identity: () => ({server:state.serverUrl, epoch:managedSession.epoch(), sessionId:managedSession.sessionId(),
+      username:state.user?.username || sessionStorage.getItem('rdp_session_username'),
+      userId:state.user?.id || Number(sessionStorage.getItem('rdp_session_user_id')) || null,
+      closing:managedSession.isClosing()}),
+    accept: (data, expected) => managedSession.acceptReauth(data, expected),
+  });
+  window.rdpManager.lockToken.onInstall(message => {
+    const accepted = receiveLockToken(message);
+    Promise.resolve(window.rdpManager.lockToken.acknowledge(message?.id, accepted)).catch(() => {});
+  });
+}
+
+// Poll server policy without interactive reauthentication or disrupting active
+// sessions. If the server is unavailable the controller retains its last policy.
+setInterval(() => {
+  if (state.user && state.token && !managedSession.isClosing()) void recoveryGate.updatePolicy(state.token);
+}, 30000);
+
 // Best effort, client-reported lifecycle. Queue updates behind the start request
 // so fast failures/closures cannot overtake it; never block a connection.
 window.connectionAudit = {
   start(connection, remoteUsername = null) {
-    const token = state.token, server = state.serverUrl, user = state.user;
+    const token = state.token, server = state.serverUrl, user = state.user, epoch = managedSession.epoch();
     if (!token || !user || !Number.isSafeInteger(connection?.id)) return null;
     let ended = false, isConnected = false;
     const send = async (path, body) => {
-      const response = await fetch(server + '/api/connection-journal' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+      if (state.serverUrl !== server || state.user !== user || managedSession.epoch() !== epoch || managedSession.isClosing()) throw new Error('audit session changed');
+      const request = currentToken => fetch(server + '/api/connection-journal' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${currentToken}` }, body: JSON.stringify(body), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+      const firstToken = state.token;
+      let response = await request(firstToken);
+      if (response.status === 401 && await managedSession.refresh(firstToken)) {
+        if (state.serverUrl !== server || state.user !== user || managedSession.epoch() !== epoch || managedSession.isClosing()) throw new Error('audit session changed');
+        response = await request(state.token);
+      }
       if (!response.ok) throw new Error('audit unavailable');
       return response.json();
     };
     let chain = send('/start', { connection_id: connection.id, ...(typeof remoteUsername === 'string' && remoteUsername ? { remote_username: remoteUsername.slice(0, 256) } : {}) }).then(data => {
       if (!Number.isSafeInteger(data.id) || data.id < 1) throw new Error('invalid audit response');
       return data.id;
-    }).catch(() => { if (state.token === token && state.user === user) toast('Не удалось записать подключение в журнал.', true); return null; });
+    }).catch(() => { if (managedSession.epoch() === epoch && state.user === user) toast('Не удалось записать подключение в журнал.', true); return null; });
     function report(event) {
       if (ended) return;
       if (event === 'connected') { if (isConnected) return; isConnected = true; }
       else { if (event === 'failed' && isConnected) event = 'ended'; ended = true; }
-      chain = chain.then(async id => { if (id === null) return null; await send('/' + id + '/event', { event }); return id; }).catch(() => { if (state.token === token && state.user === user) toast('Не удалось обновить журнал подключения.', true); return null; });
+      chain = chain.then(async id => { if (id === null) return null; await send('/' + id + '/event', { event }); return id; }).catch(() => { if (managedSession.epoch() === epoch && state.user === user) toast('Не удалось обновить журнал подключения.', true); return null; });
     }
     return { connected: () => report('connected'), failed: () => report('failed'), ended: () => report('ended'), unknown: () => report('unknown') };
   },
@@ -60,21 +150,38 @@ function toast(message, isError = false) {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(state.serverUrl + '/api' + path, {
-    method: opts.method || 'GET',
-    ...(opts.noStore ? { cache: 'no-store' } : {}),
-    headers: {
-      'Content-Type': 'application/json',
-      ...(state.token ? { Authorization: 'Bearer ' + state.token } : {}),
-    },
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
+  if (managedSession.isClosing()) throw new Error('Выполняется выход из системы');
+  const server = state.serverUrl, epoch = managedSession.epoch();
+  async function send(token) {
+    return fetch(server + '/api' + path, {
+      method: opts.method || 'GET',
+      ...(opts.noStore ? { cache: 'no-store' } : {}),
+      credentials: 'omit', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+  }
+  const firstToken = state.token;
+  let res = await send(firstToken);
+  if (managedSession.epoch() !== epoch) throw new Error('Сеанс изменился');
+  if (res.status === 401 && firstToken && (path !== '/change-password' || managedSession.sessionId()) && state.serverUrl === server && !managedSession.isClosing()) {
+    let renewed = await managedSession.refresh(firstToken);
+    if (!renewed && managedSession.sessionId() && managedSession.epoch() === epoch && !managedSession.isClosing()) {
+      renewed = await sessionReauth.open(firstToken);
+    }
+    if (renewed) {
+      if (state.serverUrl !== server || managedSession.epoch() !== epoch || managedSession.isClosing()) throw new Error('Сеанс изменился');
+      res = await send(state.token);
+    }
+  }
+  if (managedSession.epoch() !== epoch) throw new Error('Сеанс изменился');
   let data = {};
   try { data = await res.json(); } catch { /* пустой ответ */ }
+  if (managedSession.epoch() !== epoch) throw new Error('Сеанс изменился');
   if (res.status === 401) {
-    // Старые версии сервера возвращали 401 для неверного текущего пароля.
-    // Это не означает, что сама сессия истекла.
-    if (state.token && path !== '/change-password') { logout(); throw new Error('Сессия истекла — войдите снова'); }
+    // Old servers used 401 for a wrong current password.
+    if (managedSession.sessionId()) throw new Error('Сеанс не подтверждён. Открытые подключения не закрыты приложением.');
+    if (state.token && path !== '/change-password' && state.serverUrl === server && !managedSession.isClosing()) { logout(); throw new Error('Сессия истекла — войдите снова'); }
     throw new Error(data.error || 'Неверные учётные данные');
   }
   if (!res.ok) throw new Error(data.error || `Ошибка сервера (${res.status})`);
@@ -144,6 +251,24 @@ async function checkServerBeforeLogin(serverUrl) {
   }
 }
 let loginInProgress = false;
+let rememberAfterPasswordChange = false;
+const canRememberLogin = window.rdpManager?.platform === 'win32' && !!window.rdpManager?.rememberedSession;
+$('rememberLogin').disabled = !canRememberLogin;
+if (!canRememberLogin) $('rememberLoginHint').textContent = 'Запоминание доступно только в настольном клиенте Windows.';
+async function saveRememberedLogin(user, data, wanted) {
+  try {
+    await remembered.forget();
+    if (!wanted) return;
+    if (!data.refresh_token) {
+      toast('Вход не запомнен: нужен прямой HTTPS или локальный сервер с поддержкой этой функции.', true);
+      return;
+    }
+    await remembered.save({server:state.serverUrl, userId:user.id, userName:user.username}, data);
+  } catch {
+    toast('Не удалось безопасно запомнить вход. Проверьте защищённое хранилище Windows.', true);
+  }
+}
+
 
 async function doLogin() {
   if (loginInProgress) return;
@@ -168,13 +293,25 @@ async function doLogin() {
     const res = await fetch(serverUrl + '/api/login', {
       method: 'POST', credentials: 'omit', redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, managed_session: true }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Ошибка сервера (${res.status})`);
-    state.token = data.token;
+    if (typeof data.token !== 'string' || !Number.isSafeInteger(data.user?.id) || data.user.id < 1 || typeof data.user.username !== 'string' || !data.user.username) throw new Error('Сервер вернул некорректный ответ входа.');
+    if (!data.user.must_change_password) {
+      const recovery = await recoveryGate.bind(serverUrl, data.token, password);
+      if (!recovery.ok) throw new Error('Не удалось подготовить безопасное восстановление. Проверьте сервер и войдите снова.');
+      if (!recovery.cleared) toast('Вход выполнен, но защита восстановления не подтверждена. При следующем запуске может понадобиться пароль.', true);
+    }
+    managedSession.replace(serverUrl, data);
     state.user = data.user;
-    sessionStorage.setItem('rdp_token', state.token);
+    sessionStorage.setItem('rdp_session_username', data.user.username);
+    sessionStorage.setItem('rdp_session_user_id', String(data.user.id));
+    if (!data.user.must_change_password && !await recoveryGate.activate(serverUrl, data.token)) {
+      logout(); throw new Error('Не удалось включить защиту сеанса. Войдите снова.');
+    }
+    rememberAfterPasswordChange = canRememberLogin && !!$('rememberLogin').checked && !!data.user?.must_change_password;
+    await saveRememberedLogin(data.user, data, canRememberLogin && !!$('rememberLogin').checked && !rememberAfterPasswordChange);
     enterApp();
   } catch (err) {
     $('loginError').textContent = err.message.includes('fetch') ? 'Не удалось связаться с сервером. Проверьте адрес и сеть.' : err.message;
@@ -185,15 +322,19 @@ async function doLogin() {
 }
 
 function logout() {
+  // The controller itself refuses to stop while locked.
+  void recoveryGate.endSession?.();
   window.closeEmbeddedRustDesk?.();
   window.closeEmbeddedSsh?.();
   window.closeEmbeddedWeb?.();
   if (!$('rdpOverlay').classList.contains('hidden')) closeEmbeddedRdp();
-  state.token = null; state.user = null;
-  connectionJournalUI?.reset();
+  sessionReauth.cancel(); managedSession.clear(); state.user = null; rememberAfterPasswordChange = false;
+  void remembered.forget().catch(() => { $('loginError').textContent = 'Не удалось удалить сохранённый сеанс с компьютера.'; });
+  connectionJournalUI?.reset(); sessionListUI.reset(); lockSettingsUI?.reset();
   $('loginSecurityAlert').classList.add('hidden');
   $('journalContent').textContent = ''; $('journalStatus').textContent = ''; $('journalMore').classList.add('hidden'); journalCursor = null; journalRequest++;
   sessionStorage.removeItem('rdp_token');
+  sessionStorage.removeItem('rdp_session_username'); sessionStorage.removeItem('rdp_session_user_id');
   $('appView').classList.add('hidden');
   $('requiredPasswordView').classList.add('hidden');
   $('requiredPasswordForm').reset();
@@ -205,8 +346,17 @@ function logout() {
 $('btnLogin').addEventListener('click', doLogin);
 $('loginPassword').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
 $('loginUsername').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
-$('btnLogout').addEventListener('click', logout);
-$('requiredPasswordLogout').addEventListener('click', logout);
+async function explicitLogout() {
+  if (managedSession.isClosing()) return;
+  const server = state.serverUrl, user = state.user;
+  const revoked = await managedSession.signOut();
+  // Do not clear a different login that started while sign-out was pending.
+  if (state.serverUrl !== server || state.user !== user) return;
+  logout();
+  if (!revoked) $('loginError').textContent = 'Локальный выход выполнен, но сервер не подтвердил завершение сеанса. Проверьте подключение; до истечения срока сеанс может оставаться активным на сервере.';
+}
+$('btnLogout').addEventListener('click', explicitLogout);
+$('requiredPasswordLogout').addEventListener('click', explicitLogout);
 $('requiredPasswordForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const current = $('requiredCurrentPassword').value, next = $('requiredNewPassword').value;
@@ -214,16 +364,24 @@ $('requiredPasswordForm').addEventListener('submit', async (event) => {
   if (Array.from(next).length < 12) { error.textContent = 'Новый пароль — минимум 12 символов'; return; }
   if (next !== $('requiredConfirmPassword').value) { error.textContent = 'Пароли не совпадают'; return; }
   const button = $('requiredPasswordSubmit'); button.disabled = true;
-  const activeToken = state.token, activeUser = state.user;
+  const activeUser = state.user;
   try {
     const result = await api('/change-password', { method: 'POST', body: { current_password: current, new_password: next } });
-    if (state.token !== activeToken || state.user !== activeUser) return;
+    if (state.user !== activeUser) return;
     if (!result.token) throw new Error('Сервер не вернул новый токен. Войдите снова.');
-    state.token = result.token; sessionStorage.setItem('rdp_token', result.token);
+    const recovery = await recoveryGate.bind(state.serverUrl, result.token, next);
+    if (state.user !== activeUser) return;
+    if (!recovery.ok) { logout(); $('loginError').textContent = 'Пароль изменён, но безопасное восстановление недоступно. Войдите с новым паролем.'; return; }
+    if (!recovery.cleared) toast('При следующем запуске может понадобиться пароль.', true);
+    managedSession.replace(state.serverUrl, result);
     state.user.must_change_password = false;
+    if (!await recoveryGate.activate(state.serverUrl, result.token)) { logout(); $('loginError').textContent = 'Пароль изменён, но защита сеанса недоступна. Войдите с новым паролем.'; return; }
+    await saveRememberedLogin(state.user, result, rememberAfterPasswordChange);
+    if (state.user !== activeUser) return;
+    rememberAfterPasswordChange = false;
     $('requiredPasswordForm').reset(); $('loginPassword').value = '';
     await enterApp();
-  } catch (err) { if (state.token === activeToken && state.user === activeUser) error.textContent = err.message; }
+  } catch (err) { if (state.user === activeUser) error.textContent = err.message; }
   finally { button.disabled = false; }
 });
 
@@ -233,6 +391,7 @@ document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.nav-item[data-view]').forEach((b) => b.classList.toggle('active', b === btn));
     document.querySelectorAll('main .view').forEach((v) => v.classList.toggle('hidden', v.id !== btn.dataset.view));
+    if (btn.dataset.view === 'profileView') { sessionListUI.load(); void lockSettingsUI?.load(); }
     if (btn.dataset.view === 'usersView') loadUsers();
     if (btn.dataset.view === 'journalView') loadLoginJournal();
     if (btn.dataset.view === 'connectionJournalView') connectionJournalUI.load();
@@ -1216,7 +1375,7 @@ $('connectionsGrid').addEventListener('click', async (e) => {
   } else if (action === 'edit') {
     openConnectionModal(conn);
   } else if (action === 'delete') {
-    if (!confirm(`Удалить подключение «${conn.name}»?`)) return;
+    if (!await confirmCurrentAction(`Удалить подключение «${conn.name}»?`) || !state.connections.includes(conn)) return;
     try { await api('/connections/' + conn.id, { method: 'DELETE' }); toast('Подключение удалено'); loadConnections(); }
     catch (err) { toast(err.message, true); }
   }
@@ -1313,7 +1472,7 @@ function openConnectionModal(conn) {
         const newPassword = ['rdp', 'ssh', 'sftp', 'web'].includes(payload.type) ? $('fPassword').value : '';
         const clearPassword = ['rdp', 'ssh', 'sftp', 'web'].includes(payload.type) && Boolean($('fClearPassword')?.checked);
         if (newPassword && clearPassword) { toast('Укажите новый пароль или выберите удаление, но не оба действия.', true); return; }
-        if (isEdit && c.has_secret && !newPassword && !clearPassword && ['type', 'address', 'username', 'domain'].some((key) => (c[key] || '') !== (payload[key] || '')) && !confirm('Адрес, тип или учётная запись изменились. Сохранённый пароль будет удалён. Продолжить?')) return;
+        if (isEdit && c.has_secret && !newPassword && !clearPassword && ['type', 'address', 'username', 'domain'].some((key) => (c[key] || '') !== (payload[key] || '')) && !await confirmCurrentAction('Адрес, тип или учётная запись изменились. Сохранённый пароль будет удалён. Продолжить?')) return;
         if ((newPassword || clearPassword) && !window.canSendConnectionSecret(state.serverUrl)) { toast('Для хранения пароля подключитесь к серверу по HTTPS.', true); return; }
         try {
           if (payload.type === 'rustdesk') window.RustDeskConfig.directRustDeskConfig({ server: payload.rustdesk_server, publicKey: payload.rustdesk_key });
@@ -1445,9 +1604,10 @@ $('btnAddDocument').addEventListener('click', () => openDocumentModal(null));
 $('btnEditDoc').addEventListener('click', () => state.currentDoc && openDocumentModal(state.currentDoc));
 $('btnDeleteDoc').addEventListener('click', async () => {
   if (!state.currentDoc) return;
-  if (!confirm(`Удалить документ «${state.currentDoc.title}»?`)) return;
+  const doc = state.currentDoc;
+  if (!await confirmCurrentAction(`Удалить документ «${doc.title}»?`) || state.currentDoc !== doc) return;
   try {
-    await api('/documents/' + state.currentDoc.id, { method: 'DELETE' });
+    await api('/documents/' + doc.id, { method: 'DELETE' });
     state.currentDoc = null; state.currentDocId = null;
     $('docArticle').classList.add('hidden'); $('docActions').classList.add('hidden'); $('docsReaderEmpty').classList.remove('hidden');
     toast('Документ удалён');
@@ -1494,7 +1654,7 @@ $('usersTableBody').addEventListener('click', async (e) => {
     } else if (action === 'reset-pass') {
       openResetPasswordModal(Number(id), username);
     } else if (action === 'delete-user') {
-      if (!confirm(`Удалить учётную запись «${username}»?`)) return;
+      if (!await confirmCurrentAction(`Удалить учётную запись «${username}»?`)) return;
       await api('/users/' + id, { method: 'DELETE' });
       toast('Учётная запись удалена'); loadUsers();
     }
@@ -1555,9 +1715,20 @@ $('btnChangePassword').addEventListener('click', async () => {
   const cur = $('curPassword').value, next = $('newPassword').value, next2 = $('newPassword2').value;
   if (Array.from(next).length < 12) return toast('Новый пароль — минимум 12 символов', true);
   if (next !== next2) return toast('Пароли не совпадают', true);
+  const profileUser = state.user;
+  const rememberedCurrent = remembered.pointer()?.sessionId === managedSession.sessionId();
   try {
     const result = await api('/change-password', { method: 'POST', body: { current_password: cur, new_password: next } });
-    if (result.token) { state.token = result.token; sessionStorage.setItem('rdp_token', result.token); }
+    if (result.token) {
+      const recovery = await recoveryGate.bind(state.serverUrl, result.token, next);
+      if (state.user !== profileUser) return;
+      if (!recovery.ok) { logout(); $('loginError').textContent = 'Пароль изменён, но безопасное восстановление недоступно. Войдите с новым паролем.'; return; }
+      if (!recovery.cleared) toast('При следующем запуске может понадобиться пароль.', true);
+      managedSession.replace(state.serverUrl, result);
+      if (!await recoveryGate.activate(state.serverUrl, result.token)) { logout(); $('loginError').textContent = 'Пароль изменён, но защита сеанса недоступна. Войдите с новым паролем.'; return; }
+      await saveRememberedLogin(state.user, result, rememberedCurrent);
+      if (state.user !== profileUser) return;
+    }
     $('curPassword').value = ''; $('newPassword').value = ''; $('newPassword2').value = '';
     if (state.user) { state.user.must_change_password = false; $('mustChangeBanner').classList.add('hidden'); }
     toast('Пароль изменён');
@@ -1661,14 +1832,59 @@ getCurrentVersion();
 
 /* ================= Автовход по сохранённой сессии ================= */
 (async function restoreSession() {
+  loginInProgress = true; $('btnLogin').disabled = true;
+  let recovery;
+  try { recovery = await recoveryGate.initialize(); }
+  catch { recovery = {restoreAllowed:false}; }
+  finally { loginInProgress = false; $('btnLogin').disabled = false; }
+  if (!recovery?.restoreAllowed) {
+    managedSession.clear();
+    $('loginError').textContent = 'Для безопасности требуется вход с паролем.';
+    return;
+  }
+  const savedPointer = remembered.pointer();
+  if (canRememberLogin && savedPointer && savedPointer.server === state.serverUrl) {
+    loginInProgress = true; $('btnLogin').disabled = true;
+    try {
+      await checkServerBeforeLogin(savedPointer.server);
+      const saved = await remembered.take({server:savedPointer.server, sessionId:savedPointer.sessionId});
+      if (!saved) throw new Error('Сохранённый сеанс отсутствует.');
+      const response = await fetch(saved.scope.server + '/api/auth/refresh', {
+        method:'POST', credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(8000),
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({refresh_token:saved.refreshToken}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || typeof data.token !== 'string' || typeof data.refresh_token !== 'string' || data.session_id !== saved.sessionId) throw new Error('Сохранённый сеанс истёк или был отозван.');
+      const me = await fetch(saved.scope.server + '/api/me', {headers:{Authorization:'Bearer ' + data.token}, credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(8000)});
+      const profile = await me.json().catch(() => ({}));
+      if (!me.ok || profile.user?.id !== saved.scope.userId || profile.user?.username !== saved.scope.userName || profile.user?.must_change_password) throw new Error('Учётная запись сеанса изменилась.');
+      const recoveryBinding = await recoveryGate.bind(saved.scope.server, data.token);
+      if (!recoveryBinding.ok) throw new Error('Не удалось закрепить сеанс.');
+      managedSession.replace(saved.scope.server, data); state.user = profile.user;
+      sessionStorage.setItem('rdp_session_username', profile.user.username); sessionStorage.setItem('rdp_session_user_id', String(profile.user.id));
+      if (!await recoveryGate.activate(saved.scope.server, data.token)) throw new Error('Не удалось включить защиту сеанса.');
+      // Keep memory login even if the disk write fails; do not claim it is remembered.
+      try { await remembered.save(saved.scope, data); }
+      catch { toast('Не удалось обновить сохранённый вход. При следующем запуске понадобится пароль.', true); }
+      $('rememberLogin').checked = true;
+      await enterApp(); return;
+    } catch {
+      managedSession.clear(); state.user = null; void recoveryGate.endSession?.();
+      $('loginError').textContent = 'Не удалось восстановить сохранённый вход. Войдите с паролем.';
+      return;
+    } finally { loginInProgress = false; $('btnLogin').disabled = false; }
+  }
   if (!state.token) return;
   try {
     const { user } = await api('/me');
+    const recoveryBinding = await recoveryGate.bind(state.serverUrl, state.token);
+    if (!recoveryBinding.ok) throw new Error('Не удалось закрепить сеанс.');
     state.user = user;
+    if (!await recoveryGate.activate(state.serverUrl, state.token)) throw new Error('Не удалось включить защиту сеанса.');
+    sessionStorage.setItem('rdp_session_username', user.username); sessionStorage.setItem('rdp_session_user_id', String(user.id));
     enterApp();
   } catch {
-    state.token = null;
-    sessionStorage.removeItem('rdp_token');
+    managedSession.clear(); state.user = null; void recoveryGate.endSession?.();
     toast('Не удалось связаться с сервером. Войдите снова.', true);
   }
 })();

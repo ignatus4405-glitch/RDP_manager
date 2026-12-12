@@ -2,9 +2,10 @@
 const { randomUUID, X509Certificate } = require('node:crypto');
 const { parseWebUrl, fillLogin } = require('./web-app-security');
 
-function createWebAppView(getWindow, electron = require('electron')) {
-  const { WebContentsView, session, app, dialog } = electron;
-  let active = null;
+function createWebAppView(getWindow, electron = require('electron'), dialogs = electron.dialog) {
+  const { WebContentsView, session, app } = electron;
+  let active = null, locked = false;
+  const lockOwners = new Set();
   function close(id) {
     if (id && active?.id !== id) return;
     const state = active; active = null;
@@ -26,6 +27,7 @@ function createWebAppView(getWindow, electron = require('electron')) {
     active.view.setBounds({ x, y, width: Math.max(0, Math.min(width - x, Math.round(rect.width))), height: Math.max(0, Math.min(height - y, Math.round(rect.height))) });
   }
   function open(options) {
+    if (locked) throw new Error('Приложение заблокировано.');
     const url = parseWebUrl(options?.url);
     if (typeof options.username !== 'string' || options.username.length > 150 || typeof options.password !== 'string' || Buffer.byteLength(options.password) > 8192) throw new Error('Некорректные учётные данные.');
     const win = getWindow(); if (!win || win.isDestroyed()) throw new Error('Окно недоступно.');
@@ -65,6 +67,7 @@ function createWebAppView(getWindow, electron = require('electron')) {
     state.certificateHandler = (event, contents, requestUrl, error, certificate, callback) => {
       if (contents !== wc || active !== state) return;
       event.preventDefault();
+      if (locked) { callback(false); return; }
       let request, fingerprint;
       try {
         request = parseWebUrl(requestUrl);
@@ -76,12 +79,12 @@ function createWebAppView(getWindow, electron = require('electron')) {
       let decision = pending.get(fingerprint);
       if (!decision) {
         const detail = `Адрес: ${url.origin}\nПричина: ${error}\nSHA-256: ${fingerprint}\n\nСертификат не подтверждён системой. Злоумышленник может перехватить логин, пароль и данные. Сверьте отпечаток с администратором по независимому каналу. Исключение действует только в этом открытом веб-окне. Сохранённые логин и пароль могут быть автоматически заполнены на сайте.`;
-        decision = Promise.resolve().then(() => dialog.showMessageBox(win, { type: 'warning', title: 'Недоверенный сертификат', message: 'Продолжить на сайт с недоверенным сертификатом?', detail, buttons: ['Отмена', 'Всё равно перейти'], defaultId: 0, cancelId: 0, noLink: true })).then((result) => result.response === 1).catch(() => false);
+        decision = Promise.resolve().then(() => dialogs.showMessageBox(win, { type: 'warning', title: 'Недоверенный сертификат', message: 'Продолжить на сайт с недоверенным сертификатом?', detail, buttons: ['Отмена', 'Всё равно перейти'], defaultId: 0, cancelId: 0, noLink: true })).then((result) => result.response === 1).catch(() => false);
         pending.set(fingerprint, decision);
         void decision.then(() => { if (pending.get(fingerprint) === decision) pending.delete(fingerprint); });
       }
       void decision.then((accepted) => {
-        if (!accepted || active !== state || wc.isDestroyed() || state.navigation !== revision) { callback(false); return; }
+        if (!accepted || locked || active !== state || wc.isDestroyed() || state.navigation !== revision) { callback(false); return; }
         approved.add(fingerprint); state.certificateAccepted = true;
         callback(true);
       });
@@ -95,6 +98,7 @@ function createWebAppView(getWindow, electron = require('electron')) {
     wc.on('console-message', (_event, details) => { if (details?.level === 'error' || details === 3) issue('Ошибка скрипта веб-приложения. Проверьте работу в обычном браузере.'); });
     wc.on('did-finish-load', async () => {
       if (active !== state) return;
+      if (locked) { state.credentials = null; return; }
       const creds = state.credentials; state.credentials = null;
       if (!creds) { if (!state.issue) report(state, 'Загрузка завершена. Если экран пуст, проверьте приложение в браузере.'); return; }
       try {
@@ -109,11 +113,23 @@ function createWebAppView(getWindow, electron = require('electron')) {
     return { id: state.id };
   }
   function action(id, command) {
+    if (locked) return;
     if (!active || active.id !== id) return;
     const wc = active.view.webContents;
     if (command === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (command === 'reload') { active.issue = null; report(active, 'Повторная загрузка…'); wc.reload(); }
   }
-  return { open, close, bounds, action };
+  // Called by the future main-process lock controller. Hiding the native view
+  // must not close its webContents or clear its partition/session.
+  function setLocked(value, owner = 'legacy') {
+    if (typeof value !== 'boolean' || !['legacy', 'reauth', 'idle-lock'].includes(owner)) throw new TypeError('Invalid lock state');
+    if (value) lockOwners.add(owner); else lockOwners.delete(owner);
+    locked = lockOwners.size !== 0;
+    if (active) {
+      if (value) { active.navigation++; active.credentials = null; }
+      active.view.setVisible(!locked);
+    }
+  }
+  return { open, close, bounds, action, setLocked };
 }
 module.exports = { createWebAppView };
