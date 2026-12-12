@@ -43,7 +43,7 @@ function createIsolatedDialog({executable = process.execPath, spawnProcess = spa
       }
       parent.on('closed', cancel);
       try {
-        child = spawnProcess(executable, [worker], {env:childEnv, stdio:['ignore','ignore','ignore','ipc'], windowsHide:true});
+        child = spawnProcess(executable, [worker], {env:childEnv, stdio:['ignore','ignore','ignore','ipc']});
         child.once('error', error => { failure = error; });
         child.on('message', message => {
           if (cancelled || result || !message || message.type !== 'result' || !validResult(method, options, message.value)) return;
