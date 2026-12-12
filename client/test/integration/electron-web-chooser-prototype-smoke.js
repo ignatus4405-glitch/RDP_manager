@@ -20,8 +20,8 @@ async function run(){
  win.contentView.addChildView(view);view.setBounds({x:0,y:0,width:640,height:480});
  let locked=false,blocked=false,finish,requests=0;const errors=[];
  const dialogs={showOpenDialog:async()=>{requests++;if(blocked)return new Promise(resolve=>{finish=resolve;});return {canceled:false,filePaths:[filename]};}};
- view.webContents.debugger.on('message',(_event,method)=>{if(method==='Page.fileChooserOpened')events.push(method);});
- guard=createWebFileChooserPrototype({contents:view.webContents,window:win,dialogs,isLocked:()=>locked,onFailure:error=>errors.push(error.message)});
+ view.webContents.debugger.on('message',(_event,method,params,session)=>{if(method==='Page.fileChooserOpened')events.push(method+':'+(session||'root'));if(method==='Target.attachedToTarget')events.push('attached:'+(params?.targetInfo?.type||'?'));});
+ guard=createWebFileChooserPrototype({contents:view.webContents,window:win,dialogs,isLocked:()=>locked,onFailure:error=>{errors.push(error.message);events.push('error:'+error.message);}});
  // Chromium needs a live renderer before Page.enable; blank is trusted and
  // no untrusted site is loaded until interception is ready.
  stage='bootstrap blank';await view.webContents.loadURL('about:blank');
@@ -51,4 +51,4 @@ async function run(){
  console.log('Prototype: real Chromium chooser and cross-site renderer intercepted; simulated lock discarded pending selection');
 }
 async function finish(code){clearTimeout(timeout);try{guard?.close();}catch{}try{server?.close();}catch{}try{if(view&&!view.webContents.isDestroyed())view.webContents.close();}catch{}try{win?.destroy();}catch{}try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}app.exit(code);}
-run().then(()=>finish(0),error=>{console.error(error);void finish(1);});
+run().then(()=>finish(0),error=>{console.error(error);console.error('Stage='+stage+'; CDP events='+events.join(','));void finish(1);});
