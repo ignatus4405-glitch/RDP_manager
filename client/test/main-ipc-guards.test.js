@@ -62,7 +62,7 @@ test('all registered invoke handlers reject foreign sender and subframe before t
 
 test('locked main frame cannot launch applications or access protected credential stores',async()=>{
  const {handlers,window,setLocked}=await harness(false);const event={sender:window.webContents,senderFrame:window.webContents.mainFrame};setLocked();
- for(const name of ['launch-connection','web-app-open','ssh-open','ssh-write','ssh-properties-save','local-credentials-get','local-credentials-put','local-credentials-remove','remembered-session-get','remembered-session-put','remembered-session-remove','open-external']) {
+ for(const name of ['launch-connection','web-app-open','rdp-selected-files-choose','ssh-open','ssh-write','ssh-properties-save','local-credentials-get','local-credentials-put','local-credentials-remove','remembered-session-get','remembered-session-put','remembered-session-remove','open-external']) {
    await assert.rejects(async()=>handlers.get(name)(event,{}),/Приложение заблокировано/,`${name} allowed a locked caller`);
  }
  // Data-transfer channels are not blanket-blocked, to avoid breaking active RDP transfers.

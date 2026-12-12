@@ -26,6 +26,7 @@ const { createLockCoordinator } = require('./lock-coordinator');
 const { createLockedSessionExit } = require('./locked-session-exit');
 const { createRdpFileWriter } = require('./rdp-file-writer');
 const { createClipboardFileSource } = require('./clipboard-file-source');
+const { createSelectedFileSource } = require('./selected-file-source');
 const { createClipboardReceiver, clipboardFingerprint } = require('./rdp-clipboard-receiver');
 const { createRichClipboard } = require('./clipboard-rich');
 const { createWindowsVirtualClipboard } = require('./windows-virtual-clipboard');
@@ -79,6 +80,10 @@ const layoutHook = createWindowsLayoutHook({
   onError: (error) => console.warn('RDP keyboard hook:', error.message),
 });
 const clipboardFileSource = createClipboardFileSource({ clipboard });
+const selectedFileSource = createSelectedFileSource({choosePaths:async () => {
+  const result = await nativeDialogs.showOpenDialog(mainWindow, {title:'Выберите файлы для отправки по RDP', properties:['openFile','multiSelections']});
+  return result.canceled ? null : result.filePaths;
+}});
 const richClipboard = createRichClipboard({ clipboard, ClipboardItem });
 const clipboardReceiver = createClipboardReceiver({ clipboard, ClipboardItem, tempDirectory: app.getPath('temp') });
 const sftpClipboardDirectories = new Set();
@@ -139,7 +144,7 @@ function createWindow() {
   protectLocalWindow(mainWindow, path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.on('blur', () => { layoutFocusToken = null; layoutHook.stop(); });
-  mainWindow.on('closed', () => { webAppView.close(); sshSession.close(); layoutHook.stop(); mainWindow = null; clipboardFileSource.reset(); fileWriter.cancelAll(); clipboardReceiver.cancelAll(); windowsVirtualClipboard.clear(); });
+  mainWindow.on('closed', () => { webAppView.close(); sshSession.close(); layoutHook.stop(); mainWindow = null; clipboardFileSource.reset(); selectedFileSource.reset(); fileWriter.cancelAll(); clipboardReceiver.cancelAll(); windowsVirtualClipboard.clear(); });
 }
 
 function createServerManagerWindow() {
@@ -526,6 +531,11 @@ ipcMain.handle('rdp-clipboard-receive-write', (event, id, index, data) => { requ
 ipcMain.handle('rdp-clipboard-receive-close', (event, id, index) => { requireClientWindow(event); return clipboardReceiver.close(id, index); });
 ipcMain.handle('rdp-clipboard-receive-commit', (event, id) => { requireClientWindow(event); return clipboardReceiver.commit(id); });
 ipcMain.handle('rdp-clipboard-receive-cancel', (event, id) => { requireClientWindow(event); return clipboardReceiver.cancel(id); });
+ipcMain.handle('rdp-selected-files-choose', event => runInteractiveClient(event, () => selectedFileSource.choose()));
+// Reads and resets remain available while locked so existing RDP transfers and
+// disconnect cleanup continue; only the selection itself requires interaction.
+ipcMain.handle('rdp-selected-files-read', (event,id,offset,size) => { requireClientWindow(event); return selectedFileSource.read(id,offset,size); });
+ipcMain.handle('rdp-selected-files-reset', event => { requireClientWindow(event); selectedFileSource.reset(); });
 ipcMain.handle('rdp-file-begin', (event, name) => {
   requireClientWindow(event);
   const safeName = String(name || 'file').split(/[\\/]/).pop().replace(/[\x00-\x1f<>:"|?*]/g, '_') || 'file';

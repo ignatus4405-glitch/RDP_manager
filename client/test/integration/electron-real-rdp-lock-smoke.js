@@ -4,13 +4,13 @@
 // The lock-screen event is simulated; no user secrets or clipboard data logged.
 const {app,BrowserWindow,powerMonitor}=require('electron');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
-const {spawn}=require('node:child_process');const assert=require('node:assert/strict');
+const childProcess=require('node:child_process'),{spawn}=childProcess,{promisify}=require('node:util');const assert=require('node:assert/strict');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-real-lock-'));
 const profile=path.join(dir,'profile');fs.mkdirSync(profile,{recursive:true});app.setPath('userData',profile);app.setPath('sessionData',profile);
 process.env.RDP_MANAGER_TEST_IDLE_LOCK='1';
 const managerPassword='Fixture-Manager-Password-9876!',initialPassword='Fixture-Initial-Password-1234!';
 const deadline=setTimeout(()=>{console.error('Real RDP lock smoke timed out');void finish(1);},150000);
-let child,main,base,serverOutput='';
+let child,main,base,pickerChild,serverOutput='';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label,timeout=20000){const until=Date.now()+timeout;let result;while(Date.now()<until){result=await fn();if(result)return result;await delay(100);}throw new Error('Timed out: '+label);}
 async function port(){return new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});}
@@ -30,6 +30,8 @@ async function run(){
   const conn=created.connection;assert.ok(conn?.id);
   let gotMain;const mainReady=new Promise(resolve=>{gotMain=resolve;});
   app.on('browser-window-created',(_event,window)=>{if(!main){main=window;window.webContents.once('did-finish-load',()=>gotMain());}});
+  // Observe only the disposable dialog helper. The app and its IPC remain real.
+  childProcess.spawn=(exe,args,options)=>{const process=spawn(exe,args,options);if(Array.isArray(args) && args.some(arg=>typeof arg==='string' && arg.endsWith('dialog-worker.js')))pickerChild=process;return process;};
   require('../../main');await mainReady;
   const evalInMain=code=>main.webContents.executeJavaScript(code);
   await evalInMain(`document.getElementById('serverUrl').value=${JSON.stringify(base)};document.getElementById('loginUsername').value='admin';document.getElementById('loginPassword').value=${JSON.stringify(managerPassword)};document.getElementById('btnLogin').click();`);
@@ -40,7 +42,16 @@ async function run(){
   if(result==='error')throw Error('RDP connection failed before confirmation: '+await evalInMain("document.getElementById('rdpFormError').textContent"));
   await waitFor(()=>evalInMain("document.getElementById('rdpStatus').dataset.kind==='connected'"),'embedded RDP connection',45000);
   assert.equal(await evalInMain('window.__rdpLockSmokeSession=rdpSession.session;!!window.__rdpLockSmokeSession'),true);
-  powerMonitor.emit('lock-screen');assert.equal(main.isVisible(),false);
+  assert.equal(await evalInMain("document.getElementById('rdpFileInput').disabled"),true);
+  // Open the guarded manual picker while real RDP is running. The button may be
+  // hidden when virtual clipboard is available, so this invokes its handler.
+  await evalInMain("document.getElementById('rdpFileSend').click()");
+  await waitFor(()=>pickerChild?.pid,'native RDP file picker process');
+  const dialogProbe=path.join(__dirname,'windows-dialog-visible.ps1');
+  await waitFor(async()=>{try{await promisify(childProcess.execFile)('powershell.exe',['-NoProfile','-NonInteractive','-File',dialogProbe,'-ProcessId',String(pickerChild.pid),'-Title','Выберите файлы для отправки по RDP'],{timeout:5000,windowsHide:true});return true;}catch{return false;}},'visible native RDP file picker',30000);
+  assert.equal(main.isEnabled(),false);powerMonitor.emit('lock-screen');assert.equal(main.isVisible(),false);
+  await waitFor(()=>pickerChild.exitCode!==null || pickerChild.signalCode!==null,'picker termination');
+  await waitFor(()=>main.isEnabled(),'main window enabled after cancelled picker');
   const lock=await waitFor(()=>BrowserWindow.getAllWindows().find(w=>w!==main&&!w.isDestroyed()),'lock window');
   await waitFor(()=>!lock.webContents.isLoadingMainFrame() && lock.webContents.getURL().startsWith('file:'),'lock renderer');
   assert.deepEqual(await lock.webContents.executeJavaScript("window.lockWindow.verify('wrong-fixture-password')"),{ok:false,code:'invalid'});
@@ -51,10 +62,10 @@ async function run(){
   const after=await evalInMain("({same:rdpSession.session===window.__rdpLockSmokeSession,connected:document.getElementById('rdpStatus').dataset.kind==='connected'})");
   assert.deepEqual(after,{same:true,connected:true});
   await evalInMain('closeEmbeddedRdp()');
-  console.log('Real embedded Windows RDP remained connected through source-mode Electron lock and password unlock');
+  console.log('Real embedded Windows RDP and native picker passed source-mode Electron lock and password unlock');
 }
 async function finish(code){
-  clearTimeout(deadline);app.removeAllListeners('window-all-closed');try{if(main&&!main.isDestroyed())main.destroy();}catch{}
+  clearTimeout(deadline);childProcess.spawn=spawn;app.removeAllListeners('window-all-closed');try{if(main&&!main.isDestroyed())main.destroy();}catch{}
   for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}
   if(child){child.kill();await Promise.race([new Promise(resolve=>child.once('exit',resolve)),delay(3000)]);}
   try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:250});}catch{}

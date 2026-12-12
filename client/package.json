@@ -66,6 +66,7 @@
       "windows-update-launcher.js",
       "rdp-file-writer.js",
       "clipboard-file-source.js",
+      "selected-file-source.js",
       "rdp-clipboard-receiver.js",
       "clipboard-rich.js",
       "windows-virtual-clipboard.js",

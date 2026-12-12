@@ -728,6 +728,7 @@ function teardownRdpSession() {
   stopRdpClipboardSync();
   rdpFileTransfer?.reset();
   rdpFileTransfer = null;
+  void window.rdpManager?.fileTransfer?.resetSelectedFiles?.().catch(() => {});
   $('rdpFileSend').disabled = true;
   $('rdpFileReceive').disabled = true;
   $('rdpFileSend').classList.remove('hidden');
@@ -1275,7 +1276,22 @@ async function startEmbeddedRdp() {
   }
 }
 
-$('rdpFileSend').addEventListener('click', () => $('rdpFileInput').click());
+// Chromium's native input dialog cannot be cancelled reliably on lock. The
+// desktop client uses a main-process picker; browser development retains input.
+if (window.rdpManager) $('rdpFileInput').disabled = true;
+const chooseRdpFiles = window.rdpManager?.fileTransfer?.chooseFiles && window.rdpManager?.fileTransfer?.readSelectedFile && window.rdpManager?.lockInteraction && window.createRdpSelectedFilePicker
+  ? window.createRdpSelectedFilePicker({
+    bridge:window.rdpManager.fileTransfer, lockInteraction:window.rdpManager.lockInteraction,
+    getActive:()=>({attempt:rdpConnectionAttempt,session:rdpSession.session,transfer:rdpFileTransfer}),
+    readClipboard:rdpReadLocalClipboard,
+    onSelected:(active,files,text)=>{active.transfer.offer(files);rdpClipboardState.suspendedText=text;},
+    onError:error=>toast(error.message,true),
+  }) : null;
+$('rdpFileSend').addEventListener('click', () => {
+  if (chooseRdpFiles) void chooseRdpFiles();
+  else if (!window.rdpManager) $('rdpFileInput').click();
+  else toast('Безопасный выбор файлов недоступен.',true);
+});
 $('rdpFileInput').addEventListener('change', async (event) => {
   try {
     const localText = await rdpReadLocalClipboard();
