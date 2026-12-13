@@ -2,8 +2,8 @@
 // Registration is intentionally separate from activation: an absent controller
 // fails closed. The lock window's verify/exit implementations validate its
 // exact sender frame; session lifecycle commands require the main document.
-function registerLockIpc({ipcMain, getCoordinator, requireClientWindow}) {
-  if (!ipcMain || typeof ipcMain.handle !== 'function' || typeof getCoordinator !== 'function' || typeof requireClientWindow !== 'function') throw new TypeError('Invalid lock IPC');
+function registerLockIpc({ipcMain, getCoordinator, requireClientWindow, getRecoveryService = () => null}) {
+  if (!ipcMain || typeof ipcMain.handle !== 'function' || typeof getCoordinator !== 'function' || typeof requireClientWindow !== 'function' || typeof getRecoveryService !== 'function') throw new TypeError('Invalid lock IPC');
   ipcMain.handle('idle-lock-interaction-revision', event => {
     requireClientWindow(event);
     const coordinator = getCoordinator();
@@ -22,7 +22,11 @@ function registerLockIpc({ipcMain, getCoordinator, requireClientWindow}) {
   ipcMain.handle('idle-lock-session-stop', event => {
     requireClientWindow(event);
     const coordinator=getCoordinator();
-    return coordinator ? coordinator.stop() : false;
+    if (coordinator?.isLocked()) return false;
+    const stopped = coordinator ? coordinator.stop() : false;
+    const service = getRecoveryService();
+    const cancelled = service ? service.cancelPending() : false;
+    return stopped || cancelled;
   });
   ipcMain.handle('idle-lock-window-verify', (event, password) => {
     const coordinator=getCoordinator();

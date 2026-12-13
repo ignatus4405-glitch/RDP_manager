@@ -9,18 +9,32 @@ const {createLockWindow} = require('./lock-window');
 function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindow, webAppView, installToken, exitSession, cancelExit = () => {}, cancelInteractions = () => {}, cancelInstall = () => {}, dialogGuard = null, recoveryGuard = null, onError = () => {}, timerOptions = {}, schedule}) {
   if (typeof installToken !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof cancelInteractions !== 'function' || typeof cancelInstall !== 'function' || typeof onError !== 'function' || (recoveryGuard && ['isArmed','bindIdentity'].some(name => typeof recoveryGuard[name] !== 'function')) || (dialogGuard && ['lock','unlock','activeCount'].some(name => typeof dialogGuard[name] !== 'function'))) throw new TypeError('Invalid lock dependencies');
   const identity = createLockIdentity({fetch});
-  let state = 'inactive', epoch = 0, policyRevision = 0, pendingToken = null, earlySecurityEvent = null;
+  let state = 'inactive', epoch = 0, policyRevision = 0, pendingToken = null, earlySecurityEvent = null, dialogLockFailed = false, interactionCancelFailed = false, tokenCancelFailed = false;
   const report = error => { try { onError(error); } catch {} };
-  const cancelDelivery = () => { try { cancelInstall(); } catch (error) { report(error); } };
+  const cancelDelivery = () => { try { cancelInstall(); return true; } catch (error) { report(error); return false; } };
+  function cancelForLock() {
+    // Failure must not prevent hiding the parent, but also must not allow a
+    // reveal while outstanding actions or token delivery may still be live.
+    interactionCancelFailed = true;
+    try { cancelInteractions(); interactionCancelFailed = false; } catch (error) { report(error); }
+    tokenCancelFailed = !cancelDelivery();
+  }
+  function lockDialogs() {
+    if (!dialogGuard) return;
+    // Even if the dialog barrier fails, the main window must still be hidden.
+    // Never reveal again until a later security event establishes the barrier.
+    dialogLockFailed = true;
+    try { dialogGuard.lock(); dialogLockFailed = false; } catch (error) { report(error); }
+  }
   function interactionsPending() {
-    try { return !!(dialogGuard && dialogGuard.activeCount() !== 0) || (typeof webAppView?.hasPendingInteractions === 'function' && webAppView.hasPendingInteractions() !== false); }
+    try { return dialogLockFailed || interactionCancelFailed || tokenCancelFailed || !!(dialogGuard && dialogGuard.activeCount() !== 0) || (typeof webAppView?.hasPendingInteractions === 'function' && webAppView.hasPendingInteractions() !== false); }
     catch (error) { report(error); return true; }
   }
   let screen;
   const timer = createIdleLockController({
     ...timerOptions, powerMonitor, onError:report,
-    onLock:() => { try { cancelInteractions(); } catch (error) { report(error); } cancelDelivery(); dialogGuard?.lock(); pendingToken = null; epoch++; screen.show(); },
-    onRelock:() => { try { cancelInteractions(); } catch (error) { report(error); } cancelDelivery(); dialogGuard?.lock(); pendingToken = null; epoch++; screen.invalidate(); },
+    onLock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; screen.show(); },
+    onRelock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; screen.invalidate(); },
   });
   screen = createLockWindow({
     BrowserWindow, getMainWindow, webAppView, schedule,
@@ -63,7 +77,7 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
     powerMonitor.on('lock-screen', systemLock);
     powerMonitor.on('suspend', suspend);
     try {
-      if (!await identity.bind(server, token)) return false;
+      if (!await identity.bind(server, token) || state !== 'binding' || epoch !== version) return false;
       if (!recoveryGuard.isArmed() || !recoveryGuard.bindIdentity(identity.snapshot())) return false;
       const minutes = await identity.readPolicy(token);
       if (state !== 'binding' || epoch !== version || minutes === null) return false;
@@ -74,13 +88,13 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
       return true;
     } catch (error) {
       report(error);
-      if (state === 'active' && !timer.isLocked() && !screen.isLocked()) { timer.stop(); identity.clear(); state = 'inactive'; }
+      if (epoch === version && state === 'active' && !timer.isLocked() && !screen.isLocked()) { timer.stop(); identity.clear(); state = 'inactive'; }
       return false;
     }
     finally {
       powerMonitor.removeListener('lock-screen', systemLock);
       powerMonitor.removeListener('suspend', suspend);
-      if (state === 'binding') { identity.clear(); state = 'inactive'; }
+      if (state === 'binding' && epoch === version) { identity.clear(); state = 'inactive'; }
     }
   }
   // Renderer-facing IPC must only expose this while unlocked and must not let
@@ -100,6 +114,11 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
     earlySecurityEvent = reason; return true;
   }
   function stop() {
+    // Logout while startup is awaiting the server must invalidate the pending
+    // bind. Its finalizer must not clear a newer activation's identity.
+    if (state === 'binding') {
+      epoch++; pendingToken = null; identity.clear(); state = 'inactive'; return true;
+    }
     if (state !== 'active' || timer.isLocked() || screen.isLocked()) return false;
     cancelDelivery(); epoch++; pendingToken = null; timer.stop(); identity.clear(); state = 'inactive'; return true;
   }

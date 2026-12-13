@@ -54,7 +54,7 @@ async function worker(){
   const context=vm.createContext({state,canRememberLogin:true,loginInProgress:false,AbortSignal,recoveryGate:gate,sessionStorage:{setItem(){}},$:id=>elements[id],remembered:remembered({store:realStore,storage}),managedSession:{clear:()=>{state.token=null;},replace:()=>{throw Error('unexpected session replacement');}},checkServerBeforeLogin:async()=>{throw Error('unexpected health check');},fetch:async()=>{requests++;throw Error('unexpected refresh');},enterApp:async()=>{entered++;},toast(){},api:async()=>{throw Error('unexpected access-token use');}});
   await vm.runInContext(script,context);assert.equal(reads,0);assert.equal(requests,0);assert.equal(entered,0);assert.equal(state.token,null);assert.match(elements.loginError.textContent,/паролем/);
   assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN),{ok:false,cleared:false});
-  if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'wrong-fixture-password'),{ok:true,cleared:false});
+  if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'wrong-fixture-password'),{ok:false,cleared:false});
   assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
   if(mode==='recover-first') {
    // A new DPAPI profile may not survive immediate termination; fail safe

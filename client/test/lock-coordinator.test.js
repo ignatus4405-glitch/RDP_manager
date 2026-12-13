@@ -3,7 +3,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url');
 const {createLockCoordinator}=require('../lock-coordinator');
 const sid='s'.repeat(43), user={id:1,username:'alice',disabled:false,must_change_password:false};
-function setup({install=async()=>true,exit=async()=>true}={}){
+function setup({install=async()=>true,exit=async()=>true,dialogGuard=null,onError=()=>{},cancelInteractions=()=>{},cancelInstall=()=>{}}={}){
  let tick, idle=0, minutes=15, password='right', policyStatus=200;const calls=[],windows=[],monitor=new EventEmitter();monitor.getSystemIdleTime=()=>idle;
  const response=(status,data)=>({ok:status===200,status,json:async()=>data});
  const fetch=async(url,options)=>{
@@ -15,7 +15,7 @@ function setup({install=async()=>true,exit=async()=>true}={}){
  class Window extends EventEmitter{constructor(){super();this.dead=false;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};windows.push(this);}loadFile(file){this.webContents.mainFrame.url=pathToFileURL(file).href;} isDestroyed(){return this.dead;}destroy(){this.dead=true;this.emit('closed');}close(){this.destroy();}focus(){}show(){}}
  const main={visible:true,isDestroyed:()=>false,hide(){this.visible=false;},show(){this.visible=true;}};
  const view={locked:false,pending:false,setLocked(v){this.locked=v;},hasPendingInteractions(){return this.pending;}};
- const coordinator=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:view,installToken:install,exitSession:exit,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}},schedule:()=>{}});
+ const coordinator=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:view,installToken:install,exitSession:exit,dialogGuard,onError,cancelInteractions,cancelInstall,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}},schedule:()=>{}});
  return {coordinator,calls,windows,main,view,monitor,tick:()=>tick(),setIdle:n=>{idle=n;},setMinutes:n=>{minutes=n;},failPolicy:()=>{policyStatus=503;},event:()=>{const w=windows.at(-1);return {sender:w.webContents,senderFrame:w.webContents.mainFrame};}};
 }
 test('server policy triggers lock; only verified token reaches installer and no token reaches lock document',async()=>{
@@ -149,4 +149,65 @@ test('out-of-order policy responses cannot restore an older timeout',async()=>{
  const old=c.updatePolicy('token');await new Promise(setImmediate);assert.equal(typeof releaseOld,'function');
  assert.equal(await c.updatePolicy('token'),true);releaseOld(ok({idle_minutes:15}));assert.equal(await old,false);
  idle=121;tick();assert.equal(c.isLocked(),true);
+});
+
+
+test('dialog barrier failure cannot prevent hiding or permit unlock until a successful relock',async()=>{
+ let fail=true,installed=0;const errors=[];
+ const guard={lock(){if(fail)throw Error('dialog barrier failed');},unlock(){},activeCount:()=>0};
+ const a=setup({dialogGuard:guard,onError:e=>errors.push(e),install:async()=>{installed++;return true;}}),c=a.coordinator;
+ assert.equal(await c.start('https://example.test','token'),true);
+ a.monitor.emit('lock-screen');assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(c.isLocked(),true);assert.equal(errors.length,1);
+ assert.deepEqual(await c.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(installed,0);assert.equal(a.main.visible,false);
+ fail=false;a.monitor.emit('suspend');assert.deepEqual(await c.verify(a.event(),'right'),{ok:true});assert.equal(installed,1);assert.equal(a.main.visible,true);assert.equal(c.stop(),true);
+});
+test('dialog barrier failure on relock still invalidates pending token handoff',async()=>{
+ let fail=false,release;const errors=[];
+ const guard={lock(){if(fail)throw Error('dialog barrier failed');},unlock(){},activeCount:()=>0};
+ const a=setup({dialogGuard:guard,onError:e=>errors.push(e),install:()=>new Promise(resolve=>{release=resolve;})}),c=a.coordinator;
+ await c.start('https://example.test','token');a.monitor.emit('lock-screen');
+ const pending=c.verify(a.event(),'right');await new Promise(setImmediate);fail=true;a.monitor.emit('suspend');release(true);
+ assert.deepEqual(await pending,{ok:false,code:'stale'});assert.equal(a.main.visible,false);assert.equal(c.isLocked(),true);assert.equal(errors.length,1);
+ assert.deepEqual(await c.verify(a.event(),'right'),{ok:false,code:'offline'});
+});
+
+
+test('failed cancellation hides the application but prevents token installation and reveal',async()=>{
+ for(const failed of ['interactions','delivery']){
+  let fail=true,installed=0;const errors=[];
+  const cancel=()=>{if(fail)throw Error('cancel failed');};
+  const a=setup({onError:e=>errors.push(e),install:async()=>{installed++;return true;},
+    cancelInteractions:failed==='interactions'?cancel:()=>{},cancelInstall:failed==='delivery'?cancel:()=>{}}),c=a.coordinator;
+  assert.equal(await c.start('https://example.test','token'),true);a.monitor.emit('lock-screen');
+  assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(errors.length,1);
+  assert.deepEqual(await c.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(installed,0);
+  fail=false;a.monitor.emit('suspend');assert.deepEqual(await c.verify(a.event(),'right'),{ok:true});assert.equal(installed,1);assert.equal(c.stop(),true);
+ }
+});
+
+
+test('logout during identity binding cancels the old start without disturbing a new session',async()=>{
+ const monitor=new EventEmitter();monitor.getSystemIdleTime=()=>0;let releaseOld,fetchCount=0,binds=0;
+ const ok=data=>({ok:true,status:200,json:async()=>data});
+ const fetch=async url=>{
+  if(url.endsWith('/api/me') && ++fetchCount===1)return new Promise(resolve=>{releaseOld=resolve;});
+  if(url.endsWith('/lock-settings'))return ok({idle_minutes:15});
+  if(url.endsWith('/reauth'))return ok({user,session_id:sid,token:'renewed'});
+  return ok({user,session_id:sid});
+ };
+ class Window extends EventEmitter{constructor(){super();this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};}loadFile(f){this.webContents.mainFrame.url=pathToFileURL(f).href;}isDestroyed(){return false;}close(){}focus(){}}
+ const main={visible:true,isDestroyed:()=>false,hide(){this.visible=false;},show(){this.visible=true;}};
+ const c=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>{binds++;return true;}},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:{setLocked(){}},installToken:async()=>true,exitSession:async()=>true,timerOptions:{setIntervalFn:()=>1,clearIntervalFn:()=>{}}});
+ const old=c.start('https://old.example','old');assert.equal(c.stop(),true);
+ assert.equal(await c.start('https://new.example','new'),true);assert.equal(binds,1);
+ releaseOld(ok({user,session_id:sid}));assert.equal(await old,false);assert.equal(c.isActive(),true);assert.equal(binds,1);
+ monitor.emit('lock-screen');assert.equal(c.isLocked(),true);assert.equal(main.visible,false);assert.equal(c.stop(),false);
+});
+test('logout while lock policy is in flight cancels activation and keeps timer stopped',async()=>{
+ const monitor=new EventEmitter();monitor.getSystemIdleTime=()=>0;let release,intervals=0;
+ const ok=data=>({ok:true,status:200,json:async()=>data});
+ const fetch=async url=>url.endsWith('/lock-settings')?new Promise(resolve=>{release=resolve;}):ok({user,session_id:sid});
+ const c=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:class{},getMainWindow:()=>null,webAppView:{setLocked(){}},installToken:async()=>true,exitSession:async()=>true,timerOptions:{setIntervalFn:()=>{intervals++;return 1;},clearIntervalFn:()=>{}}});
+ const pending=c.start('https://example.test','token');await new Promise(setImmediate);assert.equal(typeof release,'function');assert.equal(c.stop(),true);
+ release(ok({idle_minutes:15}));assert.equal(await pending,false);assert.equal(c.isActive(),false);assert.equal(intervals,0);assert.equal(monitor.listenerCount('lock-screen'),0);
 });

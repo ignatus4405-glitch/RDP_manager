@@ -468,7 +468,7 @@ function requireTrustedWindow(event) {
   if (serverManagerWindow && event.sender === serverManagerWindow.webContents) return requireServerManager(event);
   return requireClientWindow(event);
 }
-registerLockIpc({ipcMain, getCoordinator:() => lockCoordinator, requireClientWindow});
+registerLockIpc({ipcMain, getCoordinator:() => lockCoordinator, getRecoveryService:() => lockRecoveryService, requireClientWindow});
 registerRecoveryIpc({ipcMain, getService:() => lockRecoveryService, requireInteractiveClient, getCoordinator:() => lockCoordinator});
 ipcMain.on('rdp-layout-focus', (event, focused, token) => {
   try { requireClientWindow(event); } catch { return; }

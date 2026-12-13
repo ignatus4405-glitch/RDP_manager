@@ -34,3 +34,10 @@ test('disabled controller and foreign/subframe callers fail closed',async()=>{
  for(const name of ['idle-lock-session-start','idle-lock-session-policy','idle-lock-session-stop','idle-lock-window-verify','idle-lock-window-exit','idle-lock-window-cancel-exit'])await assert.rejects(async()=>h.get(name)(foreign),/Недопустимый отправитель/);
  assert.equal(h.get('idle-lock-session-stop')(a.event()),false);assert.equal(h.get('idle-lock-session-start')(a.event(),'https://example.test','token'),false);
 });
+test('stop cancels recovery work only for an unlocked trusted client',async()=>{
+ const handlers=new Map();let locked=false,cancels=0,stops=0;
+ registerLockIpc({ipcMain:{handle:(key,fn)=>handlers.set(key,fn)},getCoordinator:()=>({isLocked:()=>locked,stop:()=>{stops++;return false;}}),getRecoveryService:()=>({cancelPending:()=>{cancels++;return true;}}),requireClientWindow:event=>{if(event!=='valid')throw Error('foreign');}});
+ const stop=handlers.get('idle-lock-session-stop');assert.throws(()=>stop('foreign'),/foreign/);
+ locked=true;assert.equal(stop('valid'),false);assert.equal(stops,0);assert.equal(cancels,0);
+ locked=false;assert.equal(stop('valid'),true);assert.equal(stops,1);assert.equal(cancels,1);
+});
