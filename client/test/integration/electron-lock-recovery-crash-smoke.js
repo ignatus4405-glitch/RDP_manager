@@ -63,10 +63,13 @@ async function worker(){
   const monitor=new EventEmitter();monitor.getSystemIdleTime=()=>0;
   const mainWindow=new BrowserWindow({width:500,height:350,show:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
   await mainWindow.loadURL('data:text/html,<html><body>recovery fixture</body></html>');
-  let viewLocked=false,installed=0;
+  const webApp=require('../../web-app-view').createWebAppView(()=>mainWindow);
+  webApp.open({url:'https://127.0.0.1:1/',username:'',password:'',bounds:{x:0,y:0,width:300,height:200}});
+  const embedded=mainWindow.contentView.children.find(view=>view.webContents);assert.ok(embedded);assert.equal(embedded.getVisible(),true);
+  let installed=0;
   coordinator=require('../../lock-coordinator').createLockCoordinator({
    fetch:(...args)=>fetch(...args),powerMonitor:monitor,BrowserWindow,getMainWindow:()=>mainWindow,
-   webAppView:{setLocked:value=>{viewLocked=value;}},recoveryGuard:{isArmed:()=>service.recoveryGuard.isArmed(),bindIdentity:value=>service.recoveryGuard.bindIdentity(value)},
+   webAppView:webApp,recoveryGuard:{isArmed:()=>service.recoveryGuard.isArmed(),bindIdentity:value=>service.recoveryGuard.bindIdentity(value)},
    installToken:async value=>{assert.ok(typeof value==='string' && value.length>0);installed++;return true;},exitSession:async()=>false,
   });
   require('../../lock-ipc').registerLockIpc({ipcMain,getCoordinator:()=>coordinator,getRecoveryService:()=>service,requireClientWindow:()=>{}});
@@ -80,8 +83,8 @@ async function worker(){
   assert.deepEqual(await gate.bind(scope.server,token,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
   assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),true);assert.equal(coordinator.isActive(),true);
   // The real coordinator and isolated Electron lock window contact the same
-  // server. OS lock is simulated; token delivery and web view are test stubs.
-  monitor.emit('lock-screen');assert.equal(coordinator.isLocked(),true);assert.equal(mainWindow.isVisible(),false);assert.equal(viewLocked,true);
+  // server. OS lock is simulated and token delivery is a test stub.
+  monitor.emit('lock-screen');assert.equal(coordinator.isLocked(),true);assert.equal(mainWindow.isVisible(),false);assert.equal(embedded.getVisible(),false);
   const lock=BrowserWindow.getAllWindows().find(window=>window!==mainWindow);assert.ok(lock);
   const until=Date.now()+10000;
   while(Date.now()<until && (lock.isDestroyed() || lock.webContents.isLoadingMainFrame() || !lock.webContents.getURL().startsWith('file:'))) await new Promise(resolve=>setTimeout(resolve,50));
@@ -89,8 +92,8 @@ async function worker(){
   void lock.webContents.executeJavaScript("window.lockWindow.verify('recovery-fixture-new-password-123')").catch(()=>{});
   const unlockUntil=Date.now()+15000;
   while(Date.now()<unlockUntil && coordinator.isLocked()) await new Promise(resolve=>setTimeout(resolve,50));
-  assert.equal(coordinator.isLocked(),false);assert.equal(mainWindow.isVisible(),true);assert.equal(viewLocked,false);assert.equal(installed,1);
-  assert.equal(coordinator.stop(),true);mainWindow.destroy();
+  assert.equal(coordinator.isLocked(),false);assert.equal(mainWindow.isVisible(),true);assert.equal(embedded.getVisible(),true);assert.equal(installed,1);
+  assert.equal(coordinator.stop(),true);webApp.close();mainWindow.destroy();
   if(mode==='recover-first') {
    // A new DPAPI profile may not survive immediate termination; fail safe
    // with a fresh password login rather than asserting guaranteed durability.
