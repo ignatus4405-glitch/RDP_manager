@@ -134,6 +134,19 @@ jobs:
             exit $code
           }
 
+      - name: Windows DPAPI — запрет автовхода после аварии (прототип)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-lock-recovery-crash-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
       - name: Отмена настоящих Windows-диалогов при блокировке (прототип)
         if: runner.os == 'Windows'
         shell: pwsh
