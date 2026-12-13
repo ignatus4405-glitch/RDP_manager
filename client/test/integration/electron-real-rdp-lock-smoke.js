@@ -45,13 +45,27 @@ async function run(){
   assert.equal(await evalInMain("document.getElementById('rdpFileInput').disabled"),true);
   // Prove data crosses the live RDP channel, not just that the UI still says
   // connected. The worker lives in the disposable remote interactive session.
+  // RDP status can become connected before the remote desktop's logon and
+  // clipboard service are ready for an interactive scheduled task.
+  await waitFor(async()=>{
+    try {
+      const {stdout}=await promisify(childProcess.execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',"if (Get-Process rdpclip -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 }) { 'ready' }"],{timeout:5000,windowsHide:true});
+      return stdout.trim()==='ready';
+    } catch { return false; }
+  },'remote desktop clipboard service',45000);
   const suffix=crypto.randomBytes(8).toString('hex');
   remoteWork=path.join(process.env.PUBLIC,`rdp-lock-ci-${suffix}`);remoteTask=`RdpLockCi-${suffix}`;
   fs.mkdirSync(remoteWork);fs.copyFileSync(path.join(__dirname,'windows-rdp-lock-clipboard-worker.ps1'),path.join(remoteWork,'worker.ps1'));
   const launcher=path.join(__dirname,'../../../server/test/integration/windows-rdp-clipboard-launcher.ps1');
   await promisify(childProcess.execFile)('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',launcher,'-WorkDir',remoteWork,'-UserName',process.env.RDP_S06_USERNAME,'-TaskName',remoteTask],{timeout:30000,windowsHide:true});
   const remoteReady=async file=>{const error=path.join(remoteWork,'error.txt');if(fs.existsSync(error))throw Error('RDP worker: '+fs.readFileSync(error,'utf8'));return fs.existsSync(path.join(remoteWork,file));};
-  await waitFor(()=>remoteReady('ready'),'remote RDP clipboard worker',30000);
+  try { await waitFor(()=>remoteReady('ready'),'remote RDP clipboard worker',45000); }
+  catch(error) {
+    try {
+      const result=childProcess.spawnSync('schtasks.exe',['/query','/tn',remoteTask,'/v','/fo','list'],{encoding:'utf8',windowsHide:true,timeout:10000});
+      error.message+='; scheduled task: '+String(result.stdout || result.stderr).replace(/\s+/g,' ').slice(0,2000);
+    } catch {} throw error;
+  }
   const sendProbe=async phase=>{
     const value=`rdp-lock-ci-${phase}`;
     // Keep normal polling from overwriting this test offer.
