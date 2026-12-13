@@ -89,6 +89,8 @@ async function main(){
   const envFor=(phase,workDir=temp,delay=0)=>{const env={...process.env,RDP_RECOVERY_CRASH_MODE:phase,RDP_RECOVERY_CRASH_DIR:workDir,RDP_RECOVERY_FIXTURE_DELAY_MS:String(delay),RDP_RECOVERY_FIXTURE_SERVER:base,RDP_RECOVERY_FIXTURE_USER_ID:String(profile.user.id),RDP_RECOVERY_FIXTURE_TOKEN:changed.token,RDP_RECOVERY_FIXTURE_CREDENTIAL:JSON.stringify(fixtureCredential)};delete env.ELECTRON_RUN_AS_NODE;return env;};
   // Persist the fixture in an orderly process before simulating a later crash.
   await promisify(execFile)(process.execPath,[__filename],{env:envFor('seed'),timeout:45000,windowsHide:true});
+  let seedKey=false;try{seedKey=typeof JSON.parse(fs.readFileSync(path.join(temp,'profile','Local State'),'utf8'))?.os_crypt?.encrypted_key==='string';}catch{}
+  console.log(`::notice title=DPAPI clean fixture::key_after_seed_exit=${seedKey}`);
   async function terminateFixture(phase,workDir=temp,delay=0){
    child=spawn(process.execPath,[__filename],{env:envFor(phase,workDir,delay),stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
    let stderr='';child.stderr.on('data',chunk=>{stderr+=chunk.toString();});
@@ -103,10 +105,11 @@ async function main(){
    const snapshot=await terminateFixture('crash-first',firstDir,delay);
    let keyAfterKill=false;try{keyAfterKill=typeof JSON.parse(fs.readFileSync(path.join(firstDir,'profile','Local State'),'utf8'))?.os_crypt?.encrypted_key==='string';}catch{}
    const result=await promisify(execFile)(process.execPath,[__filename],{env:envFor('recover-first',firstDir),timeout:45000,windowsHide:true});
+   let keyAfterCleanExit=false;try{keyAfterCleanExit=typeof JSON.parse(fs.readFileSync(path.join(firstDir,'profile','Local State'),'utf8'))?.os_crypt?.encrypted_key==='string';}catch{}
    const readable=result.stdout.includes('First-write DPAPI fixture remained readable');
    const unreadable=result.stdout.includes('First-write DPAPI fixture unreadable');
    assert.notEqual(readable,unreadable,'fixture must report a single decryption outcome');
-   console.log(`::notice title=DPAPI crash fixture::delay_ms=${delay}; key_before_kill=${snapshot.keyPresent}; key_after_kill=${keyAfterKill}; readable=${readable}`);
+   console.log(`::notice title=DPAPI crash fixture::delay_ms=${delay}; key_before_kill=${snapshot.keyPresent}; key_after_kill=${keyAfterKill}; key_after_clean_exit=${keyAfterCleanExit}; readable=${readable}`);
   }
   console.log('Windows DPAPI recovery marker denied automatic restore after forcibly terminated Electron process');
  }finally{try{child?.kill();}catch{}if(server && server.exitCode===null && server.signalCode===null){const stopped=once(server,'close');server.kill();await Promise.race([stopped,new Promise(resolve=>setTimeout(resolve,5000))]);}fs.rmSync(temp,{recursive:true,force:true,maxRetries:8,retryDelay:250});}
