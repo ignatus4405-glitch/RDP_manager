@@ -502,7 +502,7 @@ ipcMain.handle('ssh-list', (event, id, directory) => { return runInteractiveClie
 ipcMain.handle('ssh-properties-open', (event, id, side, dir, name) => { return runInteractiveClient(event, () => sshSession.propertiesOpen(id, side, dir, name)); });
 ipcMain.handle('ssh-properties-save', (event, id, token, changes) => { const current = captureInteractiveClient(event); return sshSession.propertiesSave(id, token, changes, current); });
 ipcMain.handle('ssh-properties-reset', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.propertiesReset(id); });
-ipcMain.handle('ssh-operate', (event, id, side, directory, name, action, value) => { requireInteractiveClient(event); return sshSession.operate(id, side, directory, name, action, value); });
+ipcMain.handle('ssh-operate', (event, id, side, directory, name, action, value) => { const current = captureInteractiveClient(event); return sshSession.operate(id, side, directory, name, action, value, current); });
 ipcMain.handle('ssh-editor-open', (event, id, side, dir, name) => { return runInteractiveClient(event, () => sshSession.editorOpen(id, side, dir, name)); });
 ipcMain.handle('ssh-editor-save', (event, id, token, text) => { const current = captureInteractiveClient(event); return sshSession.editorSave(id, token, text, current); });
 ipcMain.handle('ssh-editor-reset', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.editorReset(id); });

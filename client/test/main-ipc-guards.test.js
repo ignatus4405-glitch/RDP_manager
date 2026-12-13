@@ -164,11 +164,11 @@ test('real SFTP transfer continues through simulated IPC lock while new actions 
 });
 
 test('SFTP save IPC supplies a main-process authorization invalidated by lock or coordinator replacement',async()=>{
- const leases=[];const sshSession={editorSave:(_id,_token,_text,current)=>{leases.push(current);},propertiesSave:(_id,_token,_changes,current)=>{leases.push(current);}};
+ const leases=[];const sshSession={editorSave:(_id,_token,_text,current)=>{leases.push(current);},propertiesSave:(_id,_token,_changes,current)=>{leases.push(current);},operate:(_id,_side,_dir,_name,_action,_value,current)=>{leases.push(current);}};
  const a=await harness(false,()=>null,{sshSession});let locked=false,revision=1;const coordinator={isLocked:()=>locked,securityRevision:()=>revision};a.setCoordinator(coordinator);
  const event={sender:a.window.webContents,senderFrame:a.window.webContents.mainFrame};
- a.handlers.get('ssh-editor-save')(event,'id','token','text');a.handlers.get('ssh-properties-save')(event,'id','token',{});
- assert.deepEqual(leases.map(fn=>fn()),[true,true]);locked=true;assert.deepEqual(leases.map(fn=>fn()),[false,false]);
- locked=false;revision++;assert.deepEqual(leases.map(fn=>fn()),[false,false]);
- a.handlers.get('ssh-editor-save')(event,'id','token','text');assert.equal(leases[2](),true);a.setCoordinator({isLocked:()=>false,securityRevision:()=>revision});assert.equal(leases[2](),false);
+ a.handlers.get('ssh-editor-save')(event,'id','token','text');a.handlers.get('ssh-properties-save')(event,'id','token',{});a.handlers.get('ssh-operate')(event,'id','remote','/','file','delete');
+ assert.deepEqual(leases.map(fn=>fn()),[true,true,true]);locked=true;assert.deepEqual(leases.map(fn=>fn()),[false,false,false]);
+ locked=false;revision++;assert.deepEqual(leases.map(fn=>fn()),[false,false,false]);
+ a.handlers.get('ssh-editor-save')(event,'id','token','text');assert.equal(leases[3](),true);a.setCoordinator({isLocked:()=>false,securityRevision:()=>revision});assert.equal(leases[3](),false);
 });
