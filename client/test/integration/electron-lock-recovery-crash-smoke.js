@@ -54,8 +54,20 @@ async function worker(){
   const context=vm.createContext({state,canRememberLogin:true,loginInProgress:false,AbortSignal,recoveryGate:gate,sessionStorage:{setItem(){}},$:id=>elements[id],remembered:remembered({store:realStore,storage}),managedSession:{clear:()=>{state.token=null;},replace:()=>{throw Error('unexpected session replacement');}},checkServerBeforeLogin:async()=>{throw Error('unexpected health check');},fetch:async()=>{requests++;throw Error('unexpected refresh');},enterApp:async()=>{entered++;},toast(){},api:async()=>{throw Error('unexpected access-token use');}});
   await vm.runInContext(script,context);assert.equal(reads,0);assert.equal(requests,0);assert.equal(entered,0);assert.equal(state.token,null);assert.match(elements.loginError.textContent,/паролем/);
   assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN),{ok:false,cleared:false});
-  if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'wrong-fixture-password'),{ok:false,cleared:false});
-  assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
+  // Exercise both main-process IPC entry points against the real service: an
+  // authenticated token alone must not bypass the stale-marker password gate.
+  const handlers=new Map(),ipcMain={handle:(name,fn)=>handlers.set(name,fn)};let starts=0;
+  const coordinator={isLocked:()=>false,isActive:()=>false,start:()=>{starts++;return true;}};
+  require('../../lock-ipc').registerLockIpc({ipcMain,getCoordinator:()=>coordinator,getRecoveryService:()=>service,requireClientWindow:()=>{}});
+  require('../../lock-recovery-ipc').registerRecoveryIpc({ipcMain,getService:()=>service,getCoordinator:()=>coordinator,requireInteractiveClient:()=>{}});
+  const token=process.env.RDP_RECOVERY_FIXTURE_TOKEN;
+  assert.equal(await service.bind(scope.server,token),true);
+  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),false);
+  assert.equal(await handlers.get('idle-lock-session-start')({},scope.server,token),false);
+  if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,token,'wrong-fixture-password'),{ok:false,cleared:false});
+  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),false);
+  assert.deepEqual(await gate.bind(scope.server,token,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
+  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),true);assert.equal(starts,1);
   if(mode==='recover-first') {
    // A new DPAPI profile may not survive immediate termination; fail safe
    // with a fresh password login rather than asserting guaranteed durability.

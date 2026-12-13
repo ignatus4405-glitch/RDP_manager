@@ -8,7 +8,7 @@ const {createLockIdentity} = require('./lock-identity');
 // This service is not yet connected to application startup/IPC.
 function createLockRecoveryService({directory, fetch, isLocked, securityRevision, mayClose, guardOptions = {}}) {
   if (typeof fetch !== 'function' || typeof isLocked !== 'function' || typeof securityRevision !== 'function' || typeof mayClose !== 'function') throw new TypeError('Invalid recovery service dependencies');
-  let proof = null, busy = false, generation = 0;
+  let proof = null, busy = false, generation = 0, startupAllowed = null, authorization = null;
   let anchor = createLockIdentity({fetch});
   function newGuard() {
     return createLockRecoveryGuard({
@@ -20,9 +20,18 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
   let guard = newGuard();
   const guards = [guard];
   const stable = (epoch, revision) => generation === epoch && !isLocked() && securityRevision() === revision;
-  function arm() { return guard.arm(); }
+  function arm() {
+    const result = guard.arm();
+    if (startupAllowed === null) startupAllowed = result.armed === true && result.restoreAllowed === true;
+    return result;
+  }
+  function canActivate(server, token) {
+    return !busy && !isLocked() && guard.isArmed() && !!authorization && authorization.verified === true &&
+      authorization.server === server && authorization.token === token && authorization.revision === securityRevision();
+  }
   async function bind(server, token) {
     if (busy || !guard.isArmed() || isLocked()) return false;
+    authorization = null;
     busy = true; const epoch = ++generation, revision = securityRevision(), currentAnchor = anchor;
     try {
       if (!await currentAnchor.bind(server, token) || !stable(epoch, revision)) return false;
@@ -38,6 +47,7 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
         if (!next.bindIdentity(current) || !stable(epoch, revision)) return false;
         guard = next;
       }
+      authorization = {server, token, revision, verified:startupAllowed === true};
       return true;
     } catch { return false; }
     finally { if (generation === epoch) busy = false; }
@@ -47,10 +57,13 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
   async function verifyAndClear(password) {
     const denied = () => ({verified:false, cleared:false});
     if (busy || !guard.isArmed() || !guard.isBound() || !anchor.isBound() || isLocked()) return denied();
+    if (!authorization) return denied();
+    authorization.verified = false;
     busy = true; const epoch = generation, revision = securityRevision(), currentAnchor = anchor, current = anchor.snapshot();
     try {
       const result = await currentAnchor.verify(password);
       if (result.status !== 'ok' || !stable(epoch, revision)) return denied();
+      authorization.verified = true; authorization.revision = revision;
       proof = current;
       // A verified password authorizes this login, not removal of unrelated,
       // live, corrupt or inaccessible markers. Keep these results distinct.
@@ -63,13 +76,13 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
   // verifier from blocking or altering a subsequent login.
   function cancelPending() {
     if (isLocked()) return false;
-    generation++; proof = null; busy = false; anchor.clear();
+    generation++; proof = null; busy = false; authorization = null; anchor.clear();
     anchor = createLockIdentity({fetch});
     return true;
   }
   function close() {
     if (busy || isLocked()) return false;
-    generation++;
+    generation++; authorization = null;
     let released = true;
     for (const item of guards) if (item.isArmed() && !item.release()) released = false;
     if (released) anchor.clear();
@@ -77,6 +90,6 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
   }
   // The returned guard has no password-verified cleanup API exposed. It can be
   // supplied to the lock coordinator only from main process code.
-  return {arm, bind, verifyAndClear, cancelPending, close, get recoveryGuard() { return guard; }};
+  return {arm, bind, verifyAndClear, canActivate, cancelPending, close, get recoveryGuard() { return guard; }};
 }
 module.exports = {createLockRecoveryService};

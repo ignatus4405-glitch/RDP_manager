@@ -86,3 +86,33 @@ test('cancellation is refused while locked and does not release the recovery mar
  const a=setup(t),s=a.service;s.arm();await s.bind(identity.server,'token');a.setLocked(true);
  assert.equal(s.cancelPending(),false);assert.equal(fs.readdirSync(a.directory).length,2);a.setLocked(false);assert.equal(s.close(),true);
 });
+test('main process permits activation only for the proven bound session',async t=>{
+ const a=setup(t),s=a.service;
+ assert.equal(s.canActivate(identity.server,'token'),false);assert.equal(s.arm().restoreAllowed,false);
+ assert.equal(await s.bind(identity.server,'token'),true);assert.equal(s.canActivate(identity.server,'token'),false);
+ a.setStatus(401);assert.deepEqual(await s.verifyAndClear('bad'),{verified:false,cleared:false});assert.equal(s.canActivate(identity.server,'token'),false);
+ a.setStatus(200);assert.deepEqual(await s.verifyAndClear('right'),{verified:true,cleared:true});
+ assert.equal(s.canActivate(identity.server,'token'),true);assert.equal(s.canActivate(identity.server,'other'),false);assert.equal(s.canActivate('https://other.example','token'),false);
+ a.setLocked(true);assert.equal(s.canActivate(identity.server,'token'),false);a.setLocked(false);assert.equal(s.canActivate(identity.server,'token'),false);
+ assert.equal(s.cancelPending(),true);assert.equal(s.canActivate(identity.server,'token'),false);assert.equal(s.close(),true);
+});
+test('clean startup allows bound session without a second password proof',async t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-recovery-clean-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const service=createLockRecoveryService({directory,fetch:async()=>({ok:true,status:200,json:async()=>({user,session_id:sid})}),isLocked:()=>false,securityRevision:()=>1,mayClose:()=>true,guardOptions:{pid:20,random:()=> 'b'.repeat(48)}});
+ assert.equal(service.arm().restoreAllowed,true);assert.equal(await service.bind(identity.server,'token'),true);assert.equal(service.canActivate(identity.server,'token'),true);
+ assert.equal(service.cancelPending(),true);assert.equal(service.canActivate(identity.server,'token'),false);assert.equal(service.close(),true);
+});
+test('both activation IPC routes enforce real main-process proof after stale recovery',async t=>{
+ const a=setup(t),service=a.service,handlers=new Map(),starts=[];
+ const coordinator={isLocked:()=>false,isActive:()=>false,start:(server,token)=>{starts.push([server,token]);return true;},stop:()=>true};
+ require('../lock-ipc').registerLockIpc({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},getCoordinator:()=>coordinator,getRecoveryService:()=>service,requireClientWindow:()=>{}});
+ require('../lock-recovery-ipc').registerRecoveryIpc({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},getService:()=>service,getCoordinator:()=>coordinator,requireInteractiveClient:()=>{}});
+ const status=handlers.get('lock-recovery-status')({});assert.equal(status.restoreAllowed,false);
+ assert.equal(await handlers.get('lock-recovery-bind')({},identity.server,'token'),true);
+ const start=handlers.get('idle-lock-session-start'),activate=handlers.get('lock-recovery-activate');
+ assert.equal(await start({},identity.server,'token'),false);assert.equal(await activate({},identity.server,'token'),false);
+ a.setStatus(401);assert.equal((await handlers.get('lock-recovery-confirm-password')({},'wrong')).verified,false);assert.equal(await activate({},identity.server,'token'),false);
+ a.setStatus(200);assert.equal((await handlers.get('lock-recovery-confirm-password')({},'right')).verified,true);
+ assert.equal(await activate({},identity.server,'other-token'),false);assert.equal(await activate({},identity.server,'token'),true);assert.deepEqual(starts,[[identity.server,'token']]);
+ assert.equal(service.cancelPending(),true);assert.equal(await start({},identity.server,'token'),false);assert.equal(service.close(),true);
+});

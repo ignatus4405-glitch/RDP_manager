@@ -11,8 +11,8 @@ function registerLockIpc({ipcMain, getCoordinator, requireClientWindow, getRecov
   });
   ipcMain.handle('idle-lock-session-start', (event, server, token) => {
     requireClientWindow(event);
-    const coordinator=getCoordinator();
-    return coordinator ? coordinator.start(server,token) : false;
+    const coordinator=getCoordinator(), service=getRecoveryService();
+    return coordinator && service && service.canActivate(server,token) === true ? coordinator.start(server,token) : false;
   });
   ipcMain.handle('idle-lock-session-policy', (event, token) => {
     requireClientWindow(event);
