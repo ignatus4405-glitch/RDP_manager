@@ -2,9 +2,9 @@
 // Disposable Windows CI only: real DPAPI, same Electron profile/account,
 // separate processes and a forcibly terminated fixture. This is not the
 // installed app, a physical OS lock or a power-loss test.
-const {app,safeStorage}=require('electron');
+const {app,safeStorage,BrowserWindow,ipcMain:electronIpcMain}=require('electron');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
-const {spawn,execFile}=require('node:child_process'),{promisify}=require('node:util'),{once}=require('node:events');
+const {spawn,execFile}=require('node:child_process'),{promisify}=require('node:util'),{once,EventEmitter}=require('node:events');
 const {createLockRecoveryGuard}=require('../../lock-recovery-guard');
 const {createLockRecoveryService}=require('../../lock-recovery-service');
 const {createRememberedSessionStore}=require('../../remembered-session-store');
@@ -37,7 +37,8 @@ async function worker(){
   let reads=0,requests=0,entered=0;
   // Verify identity and password through the real local server and the same
   // main-process service used by the prototype, never a renderer assertion.
-  const service=createLockRecoveryService({directory:path.join(dir,'markers'),fetch:(...args)=>fetch(...args),isLocked:()=>false,securityRevision:()=>1,mayClose:()=>true});
+  let coordinator=null;
+  const service=createLockRecoveryService({directory:path.join(dir,'markers'),fetch:(...args)=>fetch(...args),isLocked:()=>coordinator?.isLocked() ?? false,securityRevision:()=>coordinator?.securityRevision() ?? 0,mayClose:()=>true});
   const gate=createGate({bridge:{status:async()=>({enabled:true,...service.arm(),lockEnabled:false}),bind:(server,token)=>service.bind(server,token),confirmPassword:password=>service.verifyAndClear(password)}});
   const status=await gate.initialize();assert.equal(status.armed,true);assert.equal(status.restoreAllowed,false);
   // Run the actual renderer startup function with a real remembered-session
@@ -56,8 +57,16 @@ async function worker(){
   assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN),{ok:false,cleared:false});
   // Exercise both main-process IPC entry points against the real service: an
   // authenticated token alone must not bypass the stale-marker password gate.
-  const handlers=new Map(),ipcMain={handle:(name,fn)=>handlers.set(name,fn)};let starts=0;
-  const coordinator={isLocked:()=>false,isActive:()=>false,start:()=>{starts++;return true;}};
+  const handlers=new Map(),ipcMain={handle:(name,fn)=>{handlers.set(name,fn);electronIpcMain.handle(name,fn);}};
+  const monitor=new EventEmitter();monitor.getSystemIdleTime=()=>0;
+  const mainWindow=new BrowserWindow({width:500,height:350,show:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+  await mainWindow.loadURL('data:text/html,<html><body>recovery fixture</body></html>');
+  let viewLocked=false,installed=0;
+  coordinator=require('../../lock-coordinator').createLockCoordinator({
+   fetch:(...args)=>fetch(...args),powerMonitor:monitor,BrowserWindow,getMainWindow:()=>mainWindow,
+   webAppView:{setLocked:value=>{viewLocked=value;}},recoveryGuard:{isArmed:()=>service.recoveryGuard.isArmed(),bindIdentity:value=>service.recoveryGuard.bindIdentity(value)},
+   installToken:async value=>{assert.ok(typeof value==='string' && value.length>0);installed++;return true;},exitSession:async()=>false,
+  });
   require('../../lock-ipc').registerLockIpc({ipcMain,getCoordinator:()=>coordinator,getRecoveryService:()=>service,requireClientWindow:()=>{}});
   require('../../lock-recovery-ipc').registerRecoveryIpc({ipcMain,getService:()=>service,getCoordinator:()=>coordinator,requireInteractiveClient:()=>{}});
   const token=process.env.RDP_RECOVERY_FIXTURE_TOKEN;
@@ -67,7 +76,19 @@ async function worker(){
   if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,token,'wrong-fixture-password'),{ok:false,cleared:false});
   assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),false);
   assert.deepEqual(await gate.bind(scope.server,token,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
-  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),true);assert.equal(starts,1);
+  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),true);assert.equal(coordinator.isActive(),true);
+  // The real coordinator and isolated Electron lock window contact the same
+  // server. OS lock is simulated; token delivery and web view are test stubs.
+  monitor.emit('lock-screen');assert.equal(coordinator.isLocked(),true);assert.equal(mainWindow.isVisible(),false);assert.equal(viewLocked,true);
+  const lock=BrowserWindow.getAllWindows().find(window=>window!==mainWindow);assert.ok(lock);
+  const until=Date.now()+10000;
+  while(Date.now()<until && (lock.isDestroyed() || lock.webContents.isLoadingMainFrame() || !lock.webContents.getURL().startsWith('file:'))) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.ok(!lock.isDestroyed() && lock.webContents.getURL().startsWith('file:'),'lock window did not load');
+  void lock.webContents.executeJavaScript("window.lockWindow.verify('recovery-fixture-new-password-123')").catch(()=>{});
+  const unlockUntil=Date.now()+15000;
+  while(Date.now()<unlockUntil && coordinator.isLocked()) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(coordinator.isLocked(),false);assert.equal(mainWindow.isVisible(),true);assert.equal(viewLocked,false);assert.equal(installed,1);
+  assert.equal(coordinator.stop(),true);mainWindow.destroy();
   if(mode==='recover-first') {
    // A new DPAPI profile may not survive immediate termination; fail safe
    // with a fresh password login rather than asserting guaranteed durability.
