@@ -21,7 +21,7 @@ async function harness(manager=false, credentialGet=()=>null, options={}) {
     './selected-file-source':{createSelectedFileSource:()=>({choose:async()=>[{id:'test-cap',name:'fixture',size:3}],read:async(id,offset,size)=>{if(id!=='test-cap')throw Error('invalid capability');return Buffer.from('abc').subarray(offset,offset+size);},reset:()=>{}})},
     './rdp-clipboard-receiver':{createClipboardReceiver:generic}, './clipboard-rich':{createRichClipboard:generic},
     './windows-virtual-clipboard':{createWindowsVirtualClipboard:generic}, './windows-layout-hook':{createWindowsLayoutHook:generic},
-    './ssh-session':{createSshSession:generic}, './update-controller':{createUpdateController:()=>({check:()=>{},getState:()=>({phase:'idle'})})},
+    './ssh-session':{createSshSession:()=>options.sshSession || {}}, './update-controller':{createUpdateController:()=>({check:()=>{},getState:()=>({phase:'idle'})})},
     'electron-updater':{}, electron,
   };
   const filename=path.join(__dirname,'../main.js');
@@ -63,7 +63,7 @@ test('all registered invoke handlers reject foreign sender and subframe before t
 
 test('locked main frame cannot launch applications or access protected credential stores',async()=>{
  const {handlers,window,setLocked}=await harness(false);const event={sender:window.webContents,senderFrame:window.webContents.mainFrame};setLocked();
- for(const name of ['launch-connection','web-app-open','rdp-selected-files-choose','ssh-open','ssh-write','ssh-properties-save','local-credentials-get','local-credentials-put','local-credentials-remove','remembered-session-get','remembered-session-put','remembered-session-remove','open-external']) {
+ for(const name of ['launch-connection','web-app-open','rdp-selected-files-choose','ssh-open','ssh-write','ssh-list','ssh-properties-open','ssh-properties-save','ssh-operate','ssh-editor-open','ssh-editor-save','ssh-create-file','ssh-create-link','ssh-create-directory','ssh-paste-files','ssh-local-list','ssh-transfer-between','ssh-transfer','local-credentials-get','local-credentials-put','local-credentials-remove','remembered-session-get','remembered-session-put','remembered-session-remove','open-external']) {
    await assert.rejects(async()=>handlers.get(name)(event,{}),/Приложение заблокировано/,`${name} allowed a locked caller`);
  }
  // Data-transfer channels are not blanket-blocked, to avoid breaking active RDP transfers.
@@ -106,4 +106,22 @@ test('experimental web chooser can only activate in unpackaged Windows test mode
  for(const [options,enabled] of [[{platform:'win32',idleTest:true},true],[{platform:'win32',idleTest:true,packaged:true},false],[{platform:'win32'},false],[{platform:'linux',idleTest:true},false]]) {
   const a=await harness(false,()=>null,options);assert.equal(typeof a.webChooserOptions[0].createChooser==='function',enabled);
  }
+});
+
+
+test('locked SFTP blocks new actions without aborting a transfer already started',async()=>{
+ let finish,started=0;const sshSession={transferBetween:()=>{started++;return new Promise(resolve=>{finish=resolve;});}};
+ const a=await harness(false,()=>null,{sshSession});const event={sender:a.window.webContents,senderFrame:a.window.webContents.mainFrame};
+ const pending=a.handlers.get('ssh-transfer-between')(event,'session','local','remote','file','upload');
+ assert.equal(started,1);a.setLocked();
+ await assert.rejects(async()=>a.handlers.get('ssh-transfer-between')(event,'session','local','remote','other','upload'),/заблокировано/);
+ finish({ok:true});assert.deepEqual(await pending,{ok:true});assert.equal(started,1);
+});
+
+test('late SFTP reads do not cross a lock and unlock transition',async()=>{
+ let resolve;const sshSession={editorOpen:()=>new Promise(r=>{resolve=r;})};
+ const a=await harness(false,()=>null,{sshSession});let revision=1;a.setCoordinator({isLocked:()=>false,securityRevision:()=>revision});
+ const event={sender:a.window.webContents,senderFrame:a.window.webContents.mainFrame};
+ const pending=a.handlers.get('ssh-editor-open')(event,'session','remote','/','secret');
+ revision++;resolve({content:'sensitive'});await assert.rejects(pending,/Состояние блокировки изменилось/);
 });
