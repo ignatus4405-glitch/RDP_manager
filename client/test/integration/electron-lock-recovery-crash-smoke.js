@@ -14,14 +14,15 @@ const identity={server:scope.server,userId:scope.userId,username:scope.userName}
 const credential={sessionId:'a'.repeat(43),refreshToken:'b'.repeat(43),expiresAt:4102444800000};
 const timer=setTimeout(()=>{console.error('Recovery crash smoke timed out');app.exit(1);},90000);
 async function worker(){
- assert.equal(process.platform,'win32');assert.ok(dir && ['crash','recover','fresh'].includes(mode));
+ assert.equal(process.platform,'win32');assert.ok(dir && ['seed','crash','recover','fresh'].includes(mode));
  const profile=path.join(dir,'profile');fs.mkdirSync(profile,{recursive:true});app.setPath('userData',profile);app.setPath('sessionData',profile);
  await app.whenReady();assert.equal(safeStorage.isEncryptionAvailable(),true);
  const guard=createLockRecoveryGuard({directory:path.join(dir,'markers'),mayRelease:()=>true,mayCleanStale:()=>true});
  const store=createRememberedSessionStore({safeStorage,directory:path.join(dir,'credentials')});
+ if(mode==='seed'){await store.put(scope,credential);return;}
  if(mode==='crash'){
   assert.deepEqual(guard.arm(),{armed:true,restoreAllowed:true});assert.equal(guard.bindIdentity(identity),true);
-  await store.put(scope,credential);assert.ok(process.send && process.connected);
+  assert.deepEqual(await store.get(scope),credential);assert.ok(process.send && process.connected);
   process.send({ready:true});process.on('disconnect',()=>app.exit(1));
   setInterval(()=>{},1000);return new Promise(()=>{});
  }
@@ -45,6 +46,8 @@ async function main(){
  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-recovery-crash-'));let child;
  const envFor=phase=>{const env={...process.env,RDP_RECOVERY_CRASH_MODE:phase,RDP_RECOVERY_CRASH_DIR:temp};delete env.ELECTRON_RUN_AS_NODE;return env;};
  try{
+  // Persist the fixture in an orderly process before simulating a later crash.
+  await promisify(execFile)(process.execPath,[__filename],{env:envFor('seed'),timeout:45000,windowsHide:true});
   child=spawn(process.execPath,[__filename],{env:envFor('crash'),stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
   let stderr='';child.stderr.on('data',chunk=>{stderr+=chunk.toString();});
   const message=await Promise.race([once(child,'message').then(([msg])=>msg),once(child,'close').then(([code])=>{throw Error(`fixture exited before ready (${code}): ${stderr}`);})]);
