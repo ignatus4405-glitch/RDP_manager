@@ -223,13 +223,21 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       for(const event of [key.keyPressed(0x1d),key.keyPressed(0x2f),key.keyReleased(0x2f),key.keyReleased(0x1d)]) tx.addEvent(event);
       session.applyInputs(tx);
     }
-    await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer',120000);
+    await waitFor(()=>fs.existsSync(path.join(work,'paste-complete')),'remote paste',120000);
     assert.ok(reads>0,'Windows did not request local file contents via CLIPRDR');
     assert.deepEqual(fs.readFileSync(path.join(work,'received.bin')),localBytes,'remote paste differs from local file');
     console.log(`Verified client-to-Windows ${folderMode?'Explorer folder paste':explorerMode?'Explorer paste':'OLE file stream'}: ${localBytes.length} bytes, ${reads} reads, ${Date.now()-sendStarted} ms`);
-    const remoteName=folderMode?'nested.bin':'remote.bin';
-    await waitFor(()=>remoteOffer?.files.some(file=>file.name===remoteName),'remote file descriptor');
     currentOffer=null;
+    fs.writeFileSync(path.join(work,'remote-offer-allowed'),'done');
+    await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote file offer');
+    const remoteName=folderMode?'nested.bin':'remote.bin';
+    try {
+      await waitFor(()=>remoteOffer?.files.some(file=>file.name===remoteName),'remote file descriptor');
+    } catch (error) {
+      // Only synthetic fixture names and protocol state, never file contents.
+      console.log('Clipboard event trace: '+JSON.stringify(clipboardTrace));
+      throw error;
+    }
     const index=remoteOffer.files.findIndex(file=>file.name===remoteName);
     const expected=fs.readFileSync(folderMode?path.join(work,'remote-folder','sub','nested.bin'):path.join(work,'remote.bin'));
     if (folderMode) {

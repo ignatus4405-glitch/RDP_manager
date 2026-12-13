@@ -91,6 +91,13 @@ public static class RdpTestForeground {
     if (-not $copied) { Start-Sleep -Milliseconds 200 }
   }
   if (-not $copied) { throw "Timed out waiting for or copying redirected clipboard file: $diagnostic" }
+  # The client must retire its synthetic local offer before we change the
+  # remote clipboard. Otherwise a late force-update can reoffer the local
+  # fixture over the new remote offer, making this test race itself.
+  Set-Content -LiteralPath (Join-Path $WorkDir 'paste-complete') -Value 'done'
+  $deadline = [DateTime]::UtcNow.AddSeconds(45)
+  while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath (Join-Path $WorkDir 'remote-offer-allowed'))) { Start-Sleep -Milliseconds 100 }
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'remote-offer-allowed'))) { throw 'Timed out waiting for client to retire its local offer' }
   $folderMode = Test-Path -LiteralPath (Join-Path $WorkDir 'folder-mode')
   $remoteRoot = Join-Path $WorkDir 'remote-folder'
   if ($folderMode) {
