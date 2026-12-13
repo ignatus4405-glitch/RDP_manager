@@ -38,3 +38,25 @@ test('cancelling force confirmation requires a fresh failed exit attempt',async(
  assert.equal(await exit.run({...context,force:true}),false);assert.equal(quits,0);
  assert.equal(await exit.run(context),'unconfirmed');assert.equal(await exit.run({...context,force:true}),true);assert.equal(quits,1);
 });
+
+test('force confirmation is consumed even when closing fails',async()=>{
+ let quitCalls=0;const exit=createLockedSessionExit({platform:'linux',rememberedSessions:{removeIfSession:async()=>true},quit:async()=>{quitCalls++;return false;}});
+ const context={identity,revoke:async()=>false};
+ assert.equal(await exit.run(context),'unconfirmed');assert.equal(await exit.run({...context,force:true}),false);
+ assert.equal(await exit.run({...context,force:true}),false);assert.equal(quitCalls,1);
+ assert.equal(await exit.run(context),'unconfirmed');assert.equal(await exit.run({...context,force:true}),false);assert.equal(quitCalls,2);
+});
+test('overlapping exits are rejected and cancellation invalidates a pending offer',async()=>{
+ let finish,quits=0;const exit=createLockedSessionExit({platform:'linux',rememberedSessions:{removeIfSession:async()=>true},quit:async()=>{quits++;return true;}});
+ const pending=exit.run({identity,revoke:()=>new Promise(resolve=>{finish=resolve;})});await new Promise(setImmediate);
+ assert.equal(await exit.run({identity,revoke:async()=>false}),false);exit.cancel();finish(false);
+ assert.equal(await pending,false);assert.equal(await exit.run({identity,revoke:async()=>false,force:true}),false);assert.equal(quits,0);
+ assert.equal(await exit.run({identity,revoke:async()=>false}),'unconfirmed');
+ assert.equal(await exit.run({identity,revoke:async()=>false,force:true}),true);assert.equal(quits,1);
+});
+
+test('cancellation is visible to a pending asynchronous quit',async()=>{
+ let finish,closed=0;const exit=createLockedSessionExit({platform:'linux',rememberedSessions:{removeIfSession:async()=>true},quit:async(_status,current)=>{await new Promise(resolve=>{finish=resolve;});if(!current())return false;closed++;return true;}});
+ const pending=exit.run({identity,revoke:async()=>true});await new Promise(setImmediate);assert.equal(typeof finish,'function');
+ exit.cancel();finish();assert.equal(await pending,false);assert.equal(closed,0);
+});
