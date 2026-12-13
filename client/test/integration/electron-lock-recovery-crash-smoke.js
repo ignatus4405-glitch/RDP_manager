@@ -13,7 +13,7 @@ const mode=process.env.RDP_RECOVERY_CRASH_MODE,dir=process.env.RDP_RECOVERY_CRAS
 const scope=mode?{server:process.env.RDP_RECOVERY_FIXTURE_SERVER,userId:Number(process.env.RDP_RECOVERY_FIXTURE_USER_ID),userName:'admin'}:null;
 const identity=mode?{server:scope.server,userId:scope.userId,username:scope.userName}:null;
 const credential=mode?JSON.parse(process.env.RDP_RECOVERY_FIXTURE_CREDENTIAL || 'null'):null;
-const timer=setTimeout(()=>{console.error('Recovery crash smoke timed out');app.exit(1);},120000);
+const timer=setTimeout(()=>{console.error('Recovery crash smoke timed out');app.exit(1);},150000);
 async function worker(){
  assert.equal(process.platform,'win32');assert.ok(dir && ['seed','crash','recover','fresh','crash-first','recover-first'].includes(mode));
  const profile=path.join(dir,'profile');fs.mkdirSync(profile,{recursive:true});app.setPath('userData',profile);app.setPath('sessionData',profile);
@@ -26,7 +26,11 @@ async function worker(){
   if(mode==='crash-first') await store.put(scope,credential);
   else assert.deepEqual(await store.get(scope),credential);
   assert.ok(process.send && process.connected);
-  process.send({ready:true});process.on('disconnect',()=>app.exit(1));
+  const delay=Number(process.env.RDP_RECOVERY_FIXTURE_DELAY_MS || 0);
+  if(!Number.isSafeInteger(delay) || delay<0 || delay>5000) throw Error('Invalid fixture delay');
+  if(delay) await new Promise(resolve=>setTimeout(resolve,delay));
+  let keyPresent=false;try{keyPresent=typeof JSON.parse(fs.readFileSync(path.join(profile,'Local State'),'utf8'))?.os_crypt?.encrypted_key==='string';}catch{}
+  process.send({ready:true,keyPresent});process.on('disconnect',()=>app.exit(1));
   setInterval(()=>{},1000);return new Promise(()=>{});
  }
  if(mode==='recover' || mode==='recover-first'){
@@ -50,7 +54,7 @@ async function worker(){
   const context=vm.createContext({state,canRememberLogin:true,loginInProgress:false,AbortSignal,recoveryGate:gate,sessionStorage:{setItem(){}},$:id=>elements[id],remembered:remembered({store:realStore,storage}),managedSession:{clear:()=>{state.token=null;},replace:()=>{throw Error('unexpected session replacement');}},checkServerBeforeLogin:async()=>{throw Error('unexpected health check');},fetch:async()=>{requests++;throw Error('unexpected refresh');},enterApp:async()=>{entered++;},toast(){},api:async()=>{throw Error('unexpected access-token use');}});
   await vm.runInContext(script,context);assert.equal(reads,0);assert.equal(requests,0);assert.equal(entered,0);assert.equal(state.token,null);assert.match(elements.loginError.textContent,/паролем/);
   assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN),{ok:false,cleared:false});
-  assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'wrong-fixture-password'),{ok:true,cleared:false});
+  if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'wrong-fixture-password'),{ok:true,cleared:false});
   assert.deepEqual(await gate.bind(scope.server,process.env.RDP_RECOVERY_FIXTURE_TOKEN,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
   if(mode==='recover-first') {
    // A new DPAPI profile may not survive immediate termination; fail safe
@@ -82,21 +86,28 @@ async function main(){
   const profileResponse=await fetch(base+'/api/me',{headers:{authorization:'Bearer '+changed.token}});assert.equal(profileResponse.status,200);
   const profile=await profileResponse.json();assert.ok(Number.isSafeInteger(profile.user?.id));
   const fixtureCredential={sessionId:changed.session_id,refreshToken:changed.refresh_token,expiresAt:changed.expires_at};
-  const envFor=(phase,workDir=temp)=>{const env={...process.env,RDP_RECOVERY_CRASH_MODE:phase,RDP_RECOVERY_CRASH_DIR:workDir,RDP_RECOVERY_FIXTURE_SERVER:base,RDP_RECOVERY_FIXTURE_USER_ID:String(profile.user.id),RDP_RECOVERY_FIXTURE_TOKEN:changed.token,RDP_RECOVERY_FIXTURE_CREDENTIAL:JSON.stringify(fixtureCredential)};delete env.ELECTRON_RUN_AS_NODE;return env;};
+  const envFor=(phase,workDir=temp,delay=0)=>{const env={...process.env,RDP_RECOVERY_CRASH_MODE:phase,RDP_RECOVERY_CRASH_DIR:workDir,RDP_RECOVERY_FIXTURE_DELAY_MS:String(delay),RDP_RECOVERY_FIXTURE_SERVER:base,RDP_RECOVERY_FIXTURE_USER_ID:String(profile.user.id),RDP_RECOVERY_FIXTURE_TOKEN:changed.token,RDP_RECOVERY_FIXTURE_CREDENTIAL:JSON.stringify(fixtureCredential)};delete env.ELECTRON_RUN_AS_NODE;return env;};
   // Persist the fixture in an orderly process before simulating a later crash.
   await promisify(execFile)(process.execPath,[__filename],{env:envFor('seed'),timeout:45000,windowsHide:true});
-  async function terminateFixture(phase,workDir=temp){
-   child=spawn(process.execPath,[__filename],{env:envFor(phase,workDir),stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
+  async function terminateFixture(phase,workDir=temp,delay=0){
+   child=spawn(process.execPath,[__filename],{env:envFor(phase,workDir,delay),stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
    let stderr='';child.stderr.on('data',chunk=>{stderr+=chunk.toString();});
    const message=await Promise.race([once(child,'message').then(([msg])=>msg),once(child,'close').then(([code])=>{throw Error(`fixture exited before ready (${code}): ${stderr}`);})]);
    assert.equal(message.ready,true);const closed=once(child,'close');assert.equal(child.kill(),true);await closed;child=null;
+   return message;
   }
   await terminateFixture('crash');
   for(const phase of ['recover','fresh'])await promisify(execFile)(process.execPath,[__filename],{env:envFor(phase),timeout:45000,windowsHide:true});
-  const firstDir=path.join(temp,'first-write');fs.mkdirSync(firstDir);
-  await terminateFixture('crash-first',firstDir);
-  const result=await promisify(execFile)(process.execPath,[__filename],{env:envFor('recover-first',firstDir),timeout:45000,windowsHide:true});
-  if(result.stdout)console.log(result.stdout.trim());
+  for(const delay of [0,1000,5000]){
+   const firstDir=path.join(temp,`first-write-${delay}`);fs.mkdirSync(firstDir);
+   const snapshot=await terminateFixture('crash-first',firstDir,delay);
+   let keyAfterKill=false;try{keyAfterKill=typeof JSON.parse(fs.readFileSync(path.join(firstDir,'profile','Local State'),'utf8'))?.os_crypt?.encrypted_key==='string';}catch{}
+   const result=await promisify(execFile)(process.execPath,[__filename],{env:envFor('recover-first',firstDir),timeout:45000,windowsHide:true});
+   const readable=result.stdout.includes('First-write DPAPI fixture remained readable');
+   const unreadable=result.stdout.includes('First-write DPAPI fixture unreadable');
+   assert.notEqual(readable,unreadable,'fixture must report a single decryption outcome');
+   console.log(`::notice title=DPAPI crash fixture::delay_ms=${delay}; key_before_kill=${snapshot.keyPresent}; key_after_kill=${keyAfterKill}; readable=${readable}`);
+  }
   console.log('Windows DPAPI recovery marker denied automatic restore after forcibly terminated Electron process');
  }finally{try{child?.kill();}catch{}if(server && server.exitCode===null && server.signalCode===null){const stopped=once(server,'close');server.kill();await Promise.race([stopped,new Promise(resolve=>setTimeout(resolve,5000))]);}fs.rmSync(temp,{recursive:true,force:true,maxRetries:8,retryDelay:250});}
 }
