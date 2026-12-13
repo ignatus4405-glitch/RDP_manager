@@ -23,3 +23,19 @@ test('policy refresh is sent only for an enabled controller and never weakens on
  await gate.initialize();assert.equal(await gate.updatePolicy('token'),false);assert.equal(calls,1);
  const disabled=create({bridge:{status:async()=>({enabled:false}),updatePolicy:async()=>{throw Error('must not call');}}});await disabled.initialize();assert.equal(await disabled.updatePolicy('token'),false);
 });
+
+test('a denied restoration cannot be bypassed by binding a token without password',async()=>{
+ let binds=0,proofs=0;
+ const gate=create({bridge:{status:async()=>({enabled:true,armed:true,restoreAllowed:false}),bind:async()=>{binds++;return true;},confirmPassword:async()=>{proofs++;return false;}}});
+ await gate.initialize();
+ for(const password of [undefined,'',null]) assert.deepEqual(await gate.bind('server','token',password),{ok:false,cleared:false});
+ assert.equal(binds,0);assert.equal(proofs,0);
+ assert.deepEqual(await gate.bind('server','token','password'),{ok:true,cleared:false});
+ assert.equal(binds,1);assert.equal(proofs,1);
+});
+test('failed or unarmed recovery cannot report successful lock activation',async()=>{
+ for(const status of [async()=>{throw Error('offline');},async()=>({enabled:true,armed:false,lockEnabled:false})]){
+  let calls=0;const gate=create({bridge:{status,activate:async()=>{calls++;return true;}}});await gate.initialize();
+  assert.equal(await gate.activate('server','token'),false);assert.equal(calls,0);
+ }
+});

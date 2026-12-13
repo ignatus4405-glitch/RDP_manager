@@ -13,7 +13,7 @@
         const result = await bridge.status();
         if (result?.enabled === false) { restoreAllowed = true; return {enabled,armed,restoreAllowed,lockEnabled}; }
         enabled = true; armed = result?.enabled === true && result.armed === true;
-      lockEnabled = result?.lockEnabled === true;
+        lockEnabled = result?.lockEnabled === true;
         restoreAllowed = armed && result.restoreAllowed === true;
       } catch { enabled = true; armed = false; restoreAllowed = false; }
       return {enabled,armed,restoreAllowed,lockEnabled};
@@ -28,6 +28,9 @@
     if (!initialized) return {ok:false,cleared:false};
     if (!enabled) return {ok:true,cleared:true};
     if (!armed) return {ok:false,cleared:false};
+    // A denied automatic restore must never be converted into a successful
+    // token-only bind if a caller forgets the startup gate.
+    if (!restoreAllowed && (typeof password !== 'string' || !password)) return {ok:false,cleared:false};
     try {
       if (await bridge.bind(server,token) !== true) return {ok:false,cleared:false};
       if (!restoreAllowed && typeof password === 'string' && password) {
@@ -38,7 +41,7 @@
     } catch { return {ok:false,cleared:false}; }
   }
   async function activate(server, token) {
-    if (!initialized) return false;
+    if (!initialized || (enabled && !armed)) return false;
     if (!lockEnabled) return true;
     try { return await bridge.activate(server,token) === true; } catch { return false; }
   }
