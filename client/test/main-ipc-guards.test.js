@@ -125,3 +125,40 @@ test('late SFTP reads do not cross a lock and unlock transition',async()=>{
  const pending=a.handlers.get('ssh-editor-open')(event,'session','remote','/','secret');
  revision++;resolve({content:'sensitive'});await assert.rejects(pending,/Состояние блокировки изменилось/);
 });
+
+test('real SFTP transfer continues through simulated IPC lock while new actions are denied',{timeout:30000},async t=>{
+ const crypto=require('node:crypto'),os=require('node:os'),{Server}=require('ssh2'),{createSshSession}=require('../ssh-session');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'sftp-lock-test-'));const data=crypto.randomBytes(262151);
+ fs.writeFileSync(path.join(root,'first.bin'),data);fs.writeFileSync(path.join(root,'second.bin'),data);
+ const {privateKey}=crypto.generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
+ const files=new Map(),handles=new Map();let serial=0,releaseWrite,notifyWrite;
+ const firstWrite=new Promise(resolve=>{notifyWrite=resolve;});
+ const server=new Server({hostKeys:[privateKey]},client=>{
+  client.on('error',()=>{});client.on('authentication',ctx=>ctx.method==='password'?ctx.accept():ctx.reject());
+  client.on('ready',()=>client.on('session',accept=>accept().on('sftp',accept=>{
+   const s=accept();s.on('error',()=>{});
+   s.on('LSTAT',(id,name)=>{const data=files.get(name);if(!data)return s.status(id,2);s.attrs(id,{mode:0o100644,size:data.length,uid:0,gid:0,atime:1,mtime:1});});
+   s.on('OPEN',(id,name,flags)=>{if(flags & 2)files.set(name,Buffer.alloc(0));const handle=String(++serial);handles.set(handle,name);s.handle(id,Buffer.from(handle));});
+   s.on('WRITE',(id,handle,offset,chunk)=>{const name=handles.get(handle.toString()),bytes=Buffer.from(chunk);
+    const commit=()=>{const old=files.get(name),next=Buffer.alloc(Math.max(old.length,offset+bytes.length));old.copy(next);bytes.copy(next,offset);files.set(name,next);s.status(id,0);};
+    // Hold the actual remote write, not just its response, until locked.
+    if(!releaseWrite){releaseWrite=commit;notifyWrite();}else commit();
+   });
+   s.on('CLOSE',(id,handle)=>{handles.delete(handle.toString());s.status(id,0);});
+  })));
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ let ready,rejectReady;const readyPromise=new Promise((resolve,reject)=>{ready=resolve;rejectReady=reject;});
+ const ssh=createSshSession({verifyHost:async()=>true,emit:event=>{if(event.type==='ready')ready();if(event.type==='error')rejectReady(Error(event.message));}});
+ t.after(()=>{ssh.close();server.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
+ const a=await harness(false,()=>null,{sshSession:ssh});let locked=false,revision=0;
+ a.setCoordinator({isLocked:()=>locked,securityRevision:()=>revision});
+ const event={sender:a.window.webContents,senderFrame:a.window.webContents.mainFrame};
+ const {id}=a.handlers.get('ssh-open')(event,{host:'127.0.0.1',port:server.address().port,username:'fixture',password:'fixture',mode:'sftp'});await readyPromise;
+ const transfer=a.handlers.get('ssh-transfer-between')(event,id,root,'/','first.bin','upload');
+ await firstWrite;locked=true;revision++;
+ await assert.rejects(async()=>a.handlers.get('ssh-transfer-between')(event,id,root,'/','second.bin','upload'),/заблокировано/);
+ assert.equal(locked,true);releaseWrite();assert.equal((await transfer).ok,true);assert.deepEqual(files.get('/first.bin'),data);assert.equal(files.has('/second.bin'),false);
+ locked=false;revision++;assert.equal((await a.handlers.get('ssh-transfer-between')(event,id,root,'/','second.bin','upload')).ok,true);
+ assert.deepEqual(files.get('/second.bin'),data);
+});
