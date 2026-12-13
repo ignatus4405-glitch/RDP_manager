@@ -92,10 +92,22 @@ async function worker(){
   assert.equal(await handlers.get('idle-lock-session-start')(event,scope.server,token),false);
   if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,token,'wrong-fixture-password'),{ok:false,cleared:false});
   assert.equal(await handlers.get('lock-recovery-activate')(event,scope.server,token),false);
-  assert.deepEqual(await gate.bind(scope.server,token,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
-  // Provision fixture session in the actual renderer after successful proof.
-  await mainWindow.webContents.executeJavaScript(`state.serverUrl=${JSON.stringify(scope.server)};state.user={id:${scope.userId},username:'admin'};managedSession.replace(state.serverUrl,{token:${JSON.stringify(token)},session_id:${JSON.stringify(credential.sessionId)}});`);
-  assert.equal(await handlers.get('lock-recovery-activate')(event,scope.server,token),true);assert.equal(coordinator.isActive(),true);
+  // Use the actual login form, sandboxed preload and recovery IPC. The
+  // previous session remains a fixture; the form creates a new managed one.
+  await mainWindow.webContents.executeJavaScript(`document.getElementById('serverUrl').value=${JSON.stringify(scope.server)};document.getElementById('loginUsername').value='admin';document.getElementById('loginPassword').value='wrong-fixture-password';document.getElementById('btnLogin').click();`);
+  const wrongUntil=Date.now()+15000;
+  while(Date.now()<wrongUntil && !await mainWindow.webContents.executeJavaScript("!loginInProgress && !!document.getElementById('loginError').textContent")) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(await mainWindow.webContents.executeJavaScript("!loginInProgress && !!document.getElementById('loginError').textContent"),true,'wrong-password login did not fail');
+  assert.equal(coordinator.isActive(),false);
+  assert.equal(await handlers.get('lock-recovery-activate')(event,scope.server,token),false);
+  await mainWindow.webContents.executeJavaScript("document.getElementById('loginPassword').value='recovery-fixture-new-password-123';document.getElementById('btnLogin').click();");
+  const loginUntil=Date.now()+15000;
+  while(Date.now()<loginUntil && !await mainWindow.webContents.executeJavaScript("!loginInProgress && !document.getElementById('appView').classList.contains('hidden')")) await new Promise(resolve=>setTimeout(resolve,50));
+  const loginError=await mainWindow.webContents.executeJavaScript("document.getElementById('loginError').textContent");
+  assert.equal(await mainWindow.webContents.executeJavaScript("!loginInProgress && !document.getElementById('appView').classList.contains('hidden')"),true,`login failed: ${loginError}`);
+  assert.equal(coordinator.isActive(),true);
+  assert.equal(await mainWindow.webContents.executeJavaScript('state.user.id'),scope.userId);
+  assert.notEqual(await mainWindow.webContents.executeJavaScript('state.token'),token);
   // The real coordinator and isolated Electron lock window contact the same
   // server. The OS lock is simulated; delivery uses the real app renderer.
   monitor.emit('lock-screen');assert.equal(coordinator.isLocked(),true);assert.equal(mainWindow.isVisible(),false);assert.equal(embedded.getVisible(),false);
