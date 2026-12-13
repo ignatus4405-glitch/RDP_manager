@@ -9,6 +9,8 @@ const {createLockRecoveryGuard}=require('../../lock-recovery-guard');
 const {createLockRecoveryService}=require('../../lock-recovery-service');
 const {createRememberedSessionStore}=require('../../remembered-session-store');
 const createGate=require('../../renderer/lock-recovery-gate');
+// The worker must finish marker cleanup after its last test window closes.
+app.on('window-all-closed',()=>{});
 const mode=process.env.RDP_RECOVERY_CRASH_MODE,dir=process.env.RDP_RECOVERY_CRASH_DIR;
 const scope=mode?{server:process.env.RDP_RECOVERY_FIXTURE_SERVER,userId:Number(process.env.RDP_RECOVERY_FIXTURE_USER_ID),userName:'admin'}:null;
 const identity=mode?{server:scope.server,userId:scope.userId,username:scope.userName}:null;
