@@ -61,29 +61,43 @@ async function worker(){
   // authenticated token alone must not bypass the stale-marker password gate.
   const handlers=new Map(),ipcMain={handle:(name,fn)=>{handlers.set(name,fn);electronIpcMain.handle(name,fn);}};
   const monitor=new EventEmitter();monitor.getSystemIdleTime=()=>0;
-  const mainWindow=new BrowserWindow({width:500,height:350,show:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
-  await mainWindow.loadURL('data:text/html,<html><body>recovery fixture</body></html>');
+  const mainPage=path.join(__dirname,'../../renderer/index.html');
+  const mainWindow=new BrowserWindow({width:500,height:350,show:true,webPreferences:{preload:path.join(__dirname,'../../preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false}});
+  const {requireWindowFrame}=require('../../ipc-access');
+  const requireClientWindow=event=>requireWindowFrame(event,mainWindow,mainPage);
+  const requireInteractiveClient=event=>{requireClientWindow(event);if(coordinator?.isLocked())throw Error('locked');};
   const webApp=require('../../web-app-view').createWebAppView(()=>mainWindow);
-  webApp.open({url:'https://127.0.0.1:1/',username:'',password:'',bounds:{x:0,y:0,width:300,height:200}});
-  const embedded=mainWindow.contentView.children.find(view=>view.webContents);assert.ok(embedded);assert.equal(embedded.getVisible(),true);
-  let installed=0;
+  const tokenBridge=require('../../lock-token-bridge').createLockTokenBridge({getMainWindow:()=>mainWindow});
+  let installedToken=null;
   coordinator=require('../../lock-coordinator').createLockCoordinator({
    fetch:(...args)=>fetch(...args),powerMonitor:monitor,BrowserWindow,getMainWindow:()=>mainWindow,
    webAppView:webApp,recoveryGuard:{isArmed:()=>service.recoveryGuard.isArmed(),bindIdentity:value=>service.recoveryGuard.bindIdentity(value)},
-   installToken:async value=>{assert.ok(typeof value==='string' && value.length>0);installed++;return true;},exitSession:async()=>false,
+   installToken:async(value,bound)=>{installedToken=value;return tokenBridge.install(value,bound);},cancelInstall:tokenBridge.cancel,exitSession:async()=>false,
   });
-  require('../../lock-ipc').registerLockIpc({ipcMain,getCoordinator:()=>coordinator,getRecoveryService:()=>service,requireClientWindow:()=>{}});
-  require('../../lock-recovery-ipc').registerRecoveryIpc({ipcMain,getService:()=>service,getCoordinator:()=>coordinator,requireInteractiveClient:()=>{}});
+  require('../../lock-ipc').registerLockIpc({ipcMain,getCoordinator:()=>coordinator,getRecoveryService:()=>service,requireClientWindow});
+  require('../../lock-recovery-ipc').registerRecoveryIpc({ipcMain,getService:()=>service,getCoordinator:()=>coordinator,requireInteractiveClient});
+  electronIpcMain.handle('idle-lock-token-ack',(event,id,accepted)=>{requireClientWindow(event);return tokenBridge.acknowledge(event,id,accepted);});
+  electronIpcMain.handle('app-version',event=>{requireClientWindow(event);return 'fixture';});
+  electronIpcMain.handle('update-state',event=>{requireClientWindow(event);return {phase:'idle'};});
+  await mainWindow.loadFile(mainPage);
+  const loadedUntil=Date.now()+10000;
+  while(Date.now()<loadedUntil && !await mainWindow.webContents.executeJavaScript("document.getElementById('loginError').textContent.includes('паролем')")) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(await mainWindow.webContents.executeJavaScript("document.getElementById('loginError').textContent.includes('паролем')"),true);
+  webApp.open({url:'https://127.0.0.1:1/',username:'',password:'',bounds:{x:0,y:0,width:300,height:200}});
+  const embedded=mainWindow.contentView.children.find(view=>view.webContents);assert.ok(embedded);assert.equal(embedded.getVisible(),true);
+  const event={sender:mainWindow.webContents,senderFrame:mainWindow.webContents.mainFrame};
   const token=process.env.RDP_RECOVERY_FIXTURE_TOKEN;
   assert.equal(await service.bind(scope.server,token),true);
-  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),false);
-  assert.equal(await handlers.get('idle-lock-session-start')({},scope.server,token),false);
+  assert.equal(await handlers.get('lock-recovery-activate')(event,scope.server,token),false);
+  assert.equal(await handlers.get('idle-lock-session-start')(event,scope.server,token),false);
   if(mode==='recover') assert.deepEqual(await gate.bind(scope.server,token,'wrong-fixture-password'),{ok:false,cleared:false});
-  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),false);
+  assert.equal(await handlers.get('lock-recovery-activate')(event,scope.server,token),false);
   assert.deepEqual(await gate.bind(scope.server,token,'recovery-fixture-new-password-123'),{ok:true,cleared:true});
-  assert.equal(await handlers.get('lock-recovery-activate')({},scope.server,token),true);assert.equal(coordinator.isActive(),true);
+  // Provision fixture session in the actual renderer after successful proof.
+  await mainWindow.webContents.executeJavaScript(`state.serverUrl=${JSON.stringify(scope.server)};state.user={id:${scope.userId},username:'admin'};managedSession.replace(state.serverUrl,{token:${JSON.stringify(token)},session_id:${JSON.stringify(credential.sessionId)}});`);
+  assert.equal(await handlers.get('lock-recovery-activate')(event,scope.server,token),true);assert.equal(coordinator.isActive(),true);
   // The real coordinator and isolated Electron lock window contact the same
-  // server. OS lock is simulated and token delivery is a test stub.
+  // server. The OS lock is simulated; delivery uses the real app renderer.
   monitor.emit('lock-screen');assert.equal(coordinator.isLocked(),true);assert.equal(mainWindow.isVisible(),false);assert.equal(embedded.getVisible(),false);
   const lock=BrowserWindow.getAllWindows().find(window=>window!==mainWindow);assert.ok(lock);
   const until=Date.now()+10000;
@@ -92,7 +106,8 @@ async function worker(){
   void lock.webContents.executeJavaScript("window.lockWindow.verify('recovery-fixture-new-password-123')").catch(()=>{});
   const unlockUntil=Date.now()+15000;
   while(Date.now()<unlockUntil && coordinator.isLocked()) await new Promise(resolve=>setTimeout(resolve,50));
-  assert.equal(coordinator.isLocked(),false);assert.equal(mainWindow.isVisible(),true);assert.equal(embedded.getVisible(),true);assert.equal(installed,1);
+  assert.equal(coordinator.isLocked(),false);assert.equal(mainWindow.isVisible(),true);assert.equal(embedded.getVisible(),true);assert.ok(installedToken);
+  assert.equal(await mainWindow.webContents.executeJavaScript('state.token'),installedToken);
   assert.equal(coordinator.stop(),true);webApp.close();mainWindow.destroy();
   if(mode==='recover-first') {
    // A new DPAPI profile may not survive immediate termination; fail safe
