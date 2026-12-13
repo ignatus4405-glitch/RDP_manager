@@ -464,6 +464,16 @@ async function runInteractiveClient(event, operation) {
   if (coordinator !== lockCoordinator || revision !== coordinator?.securityRevision()) throw new Error('Состояние блокировки изменилось.');
   return result;
 }
+// Capture a main-process-only authorization for a mutation that has not yet
+// begun. Once a multi-chunk write starts, stopping it can corrupt the file.
+function captureInteractiveClient(event) {
+  requireInteractiveClient(event);
+  const coordinator = lockCoordinator, revision = coordinator?.securityRevision();
+  return () => {
+    try { requireInteractiveClient(event); return coordinator === lockCoordinator && revision === coordinator?.securityRevision(); }
+    catch { return false; }
+  };
+}
 function requireTrustedWindow(event) {
   if (serverManagerWindow && event.sender === serverManagerWindow.webContents) return requireServerManager(event);
   return requireClientWindow(event);
@@ -490,11 +500,11 @@ ipcMain.handle('ssh-write', (event, id, data) => { requireInteractiveClient(even
 ipcMain.handle('ssh-resize', (event, id, cols, rows) => { requireClientWindow(event); return sshSession.resize(id, cols, rows); });
 ipcMain.handle('ssh-list', (event, id, directory) => { return runInteractiveClient(event, () => sshSession.list(id, directory)); });
 ipcMain.handle('ssh-properties-open', (event, id, side, dir, name) => { return runInteractiveClient(event, () => sshSession.propertiesOpen(id, side, dir, name)); });
-ipcMain.handle('ssh-properties-save', (event, id, token, changes) => { requireInteractiveClient(event); return sshSession.propertiesSave(id, token, changes); });
+ipcMain.handle('ssh-properties-save', (event, id, token, changes) => { const current = captureInteractiveClient(event); return sshSession.propertiesSave(id, token, changes, current); });
 ipcMain.handle('ssh-properties-reset', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.propertiesReset(id); });
 ipcMain.handle('ssh-operate', (event, id, side, directory, name, action, value) => { requireInteractiveClient(event); return sshSession.operate(id, side, directory, name, action, value); });
 ipcMain.handle('ssh-editor-open', (event, id, side, dir, name) => { return runInteractiveClient(event, () => sshSession.editorOpen(id, side, dir, name)); });
-ipcMain.handle('ssh-editor-save', (event, id, token, text) => { requireInteractiveClient(event); return sshSession.editorSave(id, token, text); });
+ipcMain.handle('ssh-editor-save', (event, id, token, text) => { const current = captureInteractiveClient(event); return sshSession.editorSave(id, token, text, current); });
 ipcMain.handle('ssh-editor-reset', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.editorReset(id); });
 ipcMain.handle('ssh-create-file', (event, id, side, directory, name) => { requireInteractiveClient(event); return sshSession.createFile(id, side, directory, name); });
 ipcMain.handle('ssh-create-link', (event, id, side, directory, name, target) => { requireInteractiveClient(event); return sshSession.createLink(id, side, directory, name, target); });

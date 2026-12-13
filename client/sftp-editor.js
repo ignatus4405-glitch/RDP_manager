@@ -89,7 +89,8 @@ function createSftpEditor({ getState, isCurrent }) {
       });
     } finally { state.busy = false; }
   }
-  async function save(id, token, text) {
+  async function save(id, token, text, authorized = () => true) {
+    if (typeof authorized !== 'function') throw new TypeError('Invalid authorization');
     const state = getState(id); const entry = editor;
     if (!entry || entry.token !== token || entry.state !== state) throw new Error('Редактор устарел. Откройте файл снова.');
     if (state.busy) throw new Error('Другая операция ещё выполняется.');
@@ -103,10 +104,10 @@ function createSftpEditor({ getState, isCurrent }) {
         if (JSON.stringify(before) !== JSON.stringify(after) || JSON.stringify(after) !== JSON.stringify(entry.meta) || digest(currentBytes) !== entry.hash) throw new Error('Файл был изменён извне. Скопируйте ваши изменения и откройте его заново.');
         if (digest(bytes) === entry.hash) return;
         for (let offset = 0; offset < bytes.length;) {
-          check(state); if (editor !== entry) throw new Error('Редактор закрыт.'); started = true; const written = await io.write(bytes.subarray(offset, offset + CHUNK), offset);
+          check(state); if (editor !== entry) throw new Error('Редактор закрыт.'); if (!started && authorized() !== true) throw new Error('Состояние блокировки изменилось; файл не изменён.'); started = true; const written = await io.write(bytes.subarray(offset, offset + CHUNK), offset);
           if (!Number.isInteger(written) || written <= 0) throw new Error('Ошибка записи.'); offset += written;
         }
-        if (bytes.length !== currentBytes.length) { check(state); if (editor !== entry) throw new Error('Редактор закрыт.'); started = true; await io.truncate(bytes.length); }
+        if (bytes.length !== currentBytes.length) { check(state); if (editor !== entry) throw new Error('Редактор закрыт.'); if (!started && authorized() !== true) throw new Error('Состояние блокировки изменилось; файл не изменён.'); started = true; await io.truncate(bytes.length); }
         check(state);
       });
       editor = null; return { ok: true };
