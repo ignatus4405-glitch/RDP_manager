@@ -144,3 +144,23 @@ test('a failed chooser teardown keeps the barrier even if it reports no pending 
  const {manager}=setup(()=>chooser);manager.open(options);await new Promise(setImmediate);manager.close();
  assert.equal(manager.hasPendingInteractions(),true);
 });
+
+test('in-flight credential fills remain a barrier across lock, closure, and replacement',async()=>{
+ const {manager,views,reports}=setup();manager.open(options);const first=views[0].webContents;let complete;
+ first.executeJavaScriptInIsolatedWorld=()=>new Promise(resolve=>{complete=resolve;});
+ first.emit('did-finish-load');assert.equal(manager.hasPendingInteractions(),true);
+ manager.setLocked(true,'idle-lock');assert.equal(views[0].visible,false);
+ manager.close();assert.equal(manager.hasPendingInteractions(),true);
+ manager.setLocked(false,'idle-lock');manager.open({...options,username:'',password:''});
+ assert.equal(manager.hasPendingInteractions(),true);const count=reports.length;
+ complete(true);await new Promise(setImmediate);assert.equal(manager.hasPendingInteractions(),false);
+ assert.equal(reports.length,count,'old fill must not report success on a replacement view');manager.close();
+});
+
+test('a rejected credential fill clears its barrier without a stale success or failure report',async()=>{
+ const {manager,views,reports}=setup();manager.open(options);let reject;
+ views[0].webContents.executeJavaScriptInIsolatedWorld=()=>new Promise((_resolve,r)=>{reject=r;});
+ views[0].webContents.emit('did-finish-load');assert.equal(manager.hasPendingInteractions(),true);
+ manager.setLocked(true,'idle-lock');const count=reports.length;reject(Error('renderer failed'));await new Promise(setImmediate);
+ assert.equal(manager.hasPendingInteractions(),false);assert.equal(reports.length,count);manager.close();
+});

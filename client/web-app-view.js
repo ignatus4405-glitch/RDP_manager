@@ -10,7 +10,7 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
   // Closing/replacing a view does not settle an already-sent CDP command.
   // Retain its guard until it reports that all work has actually finished.
   const retiredChoosers = new Set();
-  let chooserCloseFailed = false;
+  let chooserCloseFailed = false, pendingCredentialFills = 0;
   function close(id) {
     if (id && active?.id !== id) return;
     const state = active; active = null;
@@ -111,12 +111,18 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
       if (locked) { state.credentials = null; return; }
       const creds = state.credentials; state.credentials = null;
       if (!creds) { if (!state.issue) report(state, 'Загрузка завершена. Если экран пуст, проверьте приложение в браузере.'); return; }
+      const revision = state.navigation;
+      try { if (new URL(wc.getURL()).origin !== creds.origin) { report(state, 'Адрес изменился: введите данные вручную.'); return; } }
+      catch { report(state, 'Не удалось заполнить форму; войдите вручную.'); return; }
+      // The renderer command is not cancellable once sent. Keep its barrier
+      // even if the view is closed or replaced before its promise settles.
+      pendingCredentialFills++;
       try {
-        if (new URL(wc.getURL()).origin !== creds.origin) { report(state, 'Адрес изменился: введите данные вручную.'); return; }
         const code = `(${fillLogin.toString()})(${JSON.stringify(creds.origin)},${JSON.stringify(creds.username)},${JSON.stringify(creds.password)})`;
         const result = await wc.executeJavaScriptInIsolatedWorld(1234, [{ code }]);
-        if (!state.issue) report(state, result ? 'Данные заполнены; проверьте и войдите.' : 'Форма не распознана: введите данные вручную.');
-      } catch { if (!state.issue) report(state, 'Не удалось заполнить форму; войдите вручную.'); }
+        if (active === state && !locked && state.navigation === revision && !state.issue) report(state, result ? 'Данные заполнены; проверьте и войдите.' : 'Форма не распознана: введите данные вручную.');
+      } catch { if (active === state && !locked && state.navigation === revision && !state.issue) report(state, 'Не удалось заполнить форму; войдите вручную.'); }
+      finally { pendingCredentialFills--; }
     });
     wc.on('did-fail-load', (_event, code, _description, _url, mainFrame) => { if (mainFrame && code !== -3) { state.credentials = null; state.issue = null; issue('Не удалось загрузить страницу. Проверьте адрес и сертификат.'); } });
     if (createChooser) {
@@ -165,7 +171,7 @@ function createWebAppView(getWindow, electron = require('electron'), dialogs = e
   // Keep the lock screen up until it has settled. This does not cancel an
   // already-dispatched Chromium command or prove when its side effects occur.
   function hasPendingInteractions() {
-    let pending = chooserCloseFailed;
+    let pending = chooserCloseFailed || pendingCredentialFills !== 0;
     for (const chooser of retiredChoosers) {
       try {
         if (chooser.isPending() === false) retiredChoosers.delete(chooser);
