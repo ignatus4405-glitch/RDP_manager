@@ -111,3 +111,27 @@ test('security event invalidates in-flight password verification without reveali
  const pending=a.manager.verify(a.event(),'password');assert.equal(a.manager.invalidate(),true);resolve('ok');
  assert.deepEqual(await pending,{ok:false,code:'stale'});assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);
 });
+
+test('initial failures schedule bounded recovery without a second security event',()=>{
+ for(const failure of ['hide','view','creation']){
+  const a=setup(),queue=[];let attempts=0,created=0,viewLocked=false;
+  const hide=a.main.hide;
+  if(failure==='hide') a.main.hide=function(){if(++attempts===1)throw Error('hide failed');hide.call(this);};
+  const view={setLocked(value){if(failure==='view' && ++attempts===1)throw Error('view failed');viewLocked=value;}};
+  class Window extends EventEmitter{
+   constructor(){super();if(failure==='creation' && ++attempts===1)throw Error('creation failed');created++;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};}
+   loadFile(file){this.webContents.mainFrame.url=pathToFileURL(file).href;}isDestroyed(){return false;}focus(){}
+  }
+  const manager=createLockWindow({BrowserWindow:Window,getMainWindow:()=>a.main,webAppView:view,verifyPassword:async()=> 'ok',exitSession:async()=>true,schedule:fn=>queue.push(fn)});
+  assert.throws(()=>manager.show(),/failed/,failure);assert.equal(manager.isLocked(),true);assert.equal(queue.length,1);
+  if(failure!=='hide')assert.equal(a.main.visible,false);
+  queue.shift()();assert.equal(a.main.visible,false);assert.equal(viewLocked,true);assert.equal(created,1);assert.equal(queue.length,0);
+ }
+});
+
+test('repeated initial protection failures exhaust recovery without showing a lock window',()=>{
+ const a=setup(),queue=[];let attempts=0;
+ const manager=createLockWindow({BrowserWindow:class {},getMainWindow:()=>a.main,webAppView:{setLocked(){attempts++;throw Error('view failed');}},verifyPassword:async()=> 'ok',exitSession:async()=>true,schedule:fn=>queue.push(fn)});
+ assert.throws(()=>manager.show(),/view failed/);for(let i=0;i<3;i++){assert.equal(queue.length,1);queue.shift()();}
+ assert.equal(attempts,4);assert.equal(queue.length,0);assert.equal(manager.isLocked(),true);assert.equal(a.main.visible,false);
+});

@@ -54,7 +54,7 @@ function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassw
       throw error;
     }
   }
-  function show() {
+  function showAttempt() {
     if (locked) {
       if (main() !== lockedMain) throw new Error('Окно приложения изменилось во время блокировки.');
       if (!parentSecured) { lockedMain.hide(); parentSecured = true; }
@@ -71,6 +71,13 @@ function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassw
     window.hide(); parentSecured = true;
     try { webAppView.setLocked(true, 'idle-lock'); viewSecured = true; } catch (error) { report(error); throw error; }
     try { create(); } catch (error) { report(error); throw error; }
+  }
+  // Initial hide, view protection or window creation can fail synchronously.
+  // The coordinator has already latched its lock in that case, so retry here
+  // just as we do after a renderer crash; never silently unlock on failure.
+  function show() {
+    try { return showAttempt(); }
+    catch (error) { if (locked) recover(); throw error; }
   }
   async function verify(event, password) {
     requireSender(event);

@@ -3,7 +3,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url');
 const {createLockCoordinator}=require('../lock-coordinator');
 const sid='s'.repeat(43), user={id:1,username:'alice',disabled:false,must_change_password:false};
-function setup({install=async()=>true,exit=async()=>true,dialogGuard=null,onError=()=>{},cancelInteractions=()=>{},cancelInstall=()=>{}}={}){
+function setup({install=async()=>true,exit=async()=>true,dialogGuard=null,onError=()=>{},cancelInteractions=()=>{},cancelInstall=()=>{},schedule=()=>{}}={}){
  let tick, idle=0, minutes=15, password='right', policyStatus=200;const calls=[],windows=[],monitor=new EventEmitter();monitor.getSystemIdleTime=()=>idle;
  const response=(status,data)=>({ok:status===200,status,json:async()=>data});
  const fetch=async(url,options)=>{
@@ -15,7 +15,7 @@ function setup({install=async()=>true,exit=async()=>true,dialogGuard=null,onErro
  class Window extends EventEmitter{constructor(){super();this.dead=false;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};windows.push(this);}loadFile(file){this.webContents.mainFrame.url=pathToFileURL(file).href;} isDestroyed(){return this.dead;}destroy(){this.dead=true;this.emit('closed');}close(){this.destroy();}focus(){}show(){}}
  const main={visible:true,isDestroyed:()=>false,hide(){this.visible=false;},show(){this.visible=true;}};
  const view={locked:false,pending:false,setLocked(v){this.locked=v;},hasPendingInteractions(){return this.pending;}};
- const coordinator=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:view,installToken:install,exitSession:exit,dialogGuard,onError,cancelInteractions,cancelInstall,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}},schedule:()=>{}});
+ const coordinator=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:view,installToken:install,exitSession:exit,dialogGuard,onError,cancelInteractions,cancelInstall,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}},schedule});
  return {coordinator,calls,windows,main,view,monitor,tick:()=>tick(),setIdle:n=>{idle=n;},setMinutes:n=>{minutes=n;},failPolicy:()=>{policyStatus=503;},event:()=>{const w=windows.at(-1);return {sender:w.webContents,senderFrame:w.webContents.mainFrame};}};
 }
 test('server policy triggers lock; only verified token reaches installer and no token reaches lock document',async()=>{
@@ -210,4 +210,15 @@ test('logout while lock policy is in flight cancels activation and keeps timer s
  const c=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:class{},getMainWindow:()=>null,webAppView:{setLocked(){}},installToken:async()=>true,exitSession:async()=>true,timerOptions:{setIntervalFn:()=>{intervals++;return 1;},clearIntervalFn:()=>{}}});
  const pending=c.start('https://example.test','token');await new Promise(setImmediate);assert.equal(typeof release,'function');assert.equal(c.stop(),true);
  release(ok({idle_minutes:15}));assert.equal(await pending,false);assert.equal(c.isActive(),false);assert.equal(intervals,0);assert.equal(monitor.listenerCount('lock-screen'),0);
+});
+
+
+test('initial view protection failure is retried by the locked coordinator',async()=>{
+ const scheduled=[],errors=[];const a=setup({schedule:fn=>scheduled.push(fn),onError:error=>errors.push(error)}),c=a.coordinator;
+ const original=a.view.setLocked;let attempts=0;
+ a.view.setLocked=function(value){if(value && ++attempts===1)throw Error('view failed');return original.call(this,value);};
+ assert.equal(await c.start('https://example.test','token'),true);a.monitor.emit('lock-screen');
+ assert.equal(c.isLocked(),true);assert.equal(a.main.visible,false);assert.equal(a.windows.length,0);assert.equal(scheduled.length,1);assert.ok(errors.length);
+ scheduled.shift()();assert.equal(a.view.locked,true);assert.equal(a.windows.length,1);assert.equal(a.main.visible,false);
+ assert.deepEqual(await c.verify(a.event(),'right'),{ok:true});assert.equal(a.main.visible,true);assert.equal(c.stop(),true);
 });
