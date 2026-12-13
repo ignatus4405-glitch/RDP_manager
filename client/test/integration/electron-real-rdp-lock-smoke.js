@@ -4,13 +4,13 @@
 // The lock-screen event is simulated; no user secrets or clipboard data logged.
 const {app,BrowserWindow,powerMonitor}=require('electron');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
-const childProcess=require('node:child_process'),{spawn}=childProcess,{promisify}=require('node:util');const assert=require('node:assert/strict');
+const childProcess=require('node:child_process'),{spawn}=childProcess,{promisify}=require('node:util');const assert=require('node:assert/strict'),crypto=require('node:crypto');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-real-lock-'));
 const profile=path.join(dir,'profile');fs.mkdirSync(profile,{recursive:true});app.setPath('userData',profile);app.setPath('sessionData',profile);
 process.env.RDP_MANAGER_TEST_IDLE_LOCK='1';
 const managerPassword='Fixture-Manager-Password-9876!',initialPassword='Fixture-Initial-Password-1234!';
-const deadline=setTimeout(()=>{console.error('Real RDP lock smoke timed out');void finish(1);},150000);
-let child,main,base,pickerChild,serverOutput='';
+const deadline=setTimeout(()=>{console.error('Real RDP lock smoke timed out');void finish(1);},240000);
+let child,main,base,pickerChild,serverOutput='',remoteWork,remoteTask;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label,timeout=20000){const until=Date.now()+timeout;let result;while(Date.now()<until){result=await fn();if(result)return result;await delay(100);}throw new Error('Timed out: '+label);}
 async function port(){return new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});}
@@ -43,6 +43,27 @@ async function run(){
   await waitFor(()=>evalInMain("document.getElementById('rdpStatus').dataset.kind==='connected'"),'embedded RDP connection',45000);
   assert.equal(await evalInMain('window.__rdpLockSmokeSession=rdpSession.session;!!window.__rdpLockSmokeSession'),true);
   assert.equal(await evalInMain("document.getElementById('rdpFileInput').disabled"),true);
+  // Prove data crosses the live RDP channel, not just that the UI still says
+  // connected. The worker lives in the disposable remote interactive session.
+  const suffix=crypto.randomBytes(8).toString('hex');
+  remoteWork=path.join(process.env.PUBLIC,`rdp-lock-ci-${suffix}`);remoteTask=`RdpLockCi-${suffix}`;
+  fs.mkdirSync(remoteWork);fs.copyFileSync(path.join(__dirname,'windows-rdp-lock-clipboard-worker.ps1'),path.join(remoteWork,'worker.ps1'));
+  const launcher=path.join(__dirname,'../../../server/test/integration/windows-rdp-clipboard-launcher.ps1');
+  await promisify(childProcess.execFile)('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',launcher,'-WorkDir',remoteWork,'-UserName',process.env.RDP_S06_USERNAME,'-TaskName',remoteTask],{timeout:30000,windowsHide:true});
+  const remoteReady=async file=>{const error=path.join(remoteWork,'error.txt');if(fs.existsSync(error))throw Error('RDP worker: '+fs.readFileSync(error,'utf8'));return fs.existsSync(path.join(remoteWork,file));};
+  await waitFor(()=>remoteReady('ready'),'remote RDP clipboard worker',30000);
+  const sendProbe=async phase=>{
+    const value=`rdp-lock-ci-${phase}`;
+    // Keep normal polling from overwriting this test offer.
+    await evalInMain(`rdpWriteLocalClipboard(${JSON.stringify(value)})`);
+    let nextOffer=0;
+    await waitFor(async()=>{
+      if(await remoteReady(`${phase}-received`))return true;
+      if(Date.now()>=nextOffer){nextOffer=Date.now()+1000;await evalInMain(`rdpPushClipboardText(${JSON.stringify(value)})`);}
+      return false;
+    },`${phase} RDP clipboard probe`,35000);
+  };
+  await sendProbe('before');
   // Open the guarded manual picker while real RDP is running. The button may be
   // hidden when virtual clipboard is available, so this invokes its handler.
   await evalInMain("document.getElementById('rdpFileSend').click()");
@@ -61,12 +82,18 @@ async function run(){
   await delay(2000);
   const after=await evalInMain("({same:rdpSession.session===window.__rdpLockSmokeSession,connected:document.getElementById('rdpStatus').dataset.kind==='connected'})");
   assert.deepEqual(after,{same:true,connected:true});
+  await sendProbe('after');
+  const remoteSession=fs.readFileSync(path.join(remoteWork,'ready'),'utf8');
+  assert.equal(fs.readFileSync(path.join(remoteWork,'before-received'),'utf8'),remoteSession);
+  assert.equal(fs.readFileSync(path.join(remoteWork,'after-received'),'utf8'),remoteSession);
   await evalInMain('closeEmbeddedRdp()');
-  console.log('Real embedded Windows RDP and native picker passed source-mode Electron lock and password unlock');
+  console.log('Real embedded Windows RDP delivered clipboard text before and after source-mode Electron lock; remote session and native picker verified');
 }
 async function finish(code){
   clearTimeout(deadline);childProcess.spawn=spawn;app.removeAllListeners('window-all-closed');try{if(main&&!main.isDestroyed())main.destroy();}catch{}
   for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}
+  if(remoteTask){for(const args of [['/end','/tn',remoteTask],['/delete','/tn',remoteTask,'/f']])try{childProcess.spawnSync('schtasks.exe',args,{stdio:'ignore',windowsHide:true,timeout:10000});}catch{}}
+  if(remoteWork)try{fs.rmSync(remoteWork,{recursive:true,force:true,maxRetries:8,retryDelay:250});}catch{}
   if(child){child.kill();await Promise.race([new Promise(resolve=>child.once('exit',resolve)),delay(3000)]);}
   try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:250});}catch{}
   app.exit(code);
