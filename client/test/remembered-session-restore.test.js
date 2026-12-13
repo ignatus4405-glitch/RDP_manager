@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../renderer/app.js'),'utf8');
 const start=source.indexOf('(async function restoreSession()');
 const script=source.slice(start,source.indexOf('\n})();',start)+6);
-function harness({health=true,mismatch=false,allowRestore=true,allowBind=true,gate=null}={}) {
+function harness({health=true,mismatch=false,allowRestore=true,allowBind=true,gate=null,takeError=null}={}) {
   const saved={scope:{server:'https://server',userId:7,userName:'alice'},sessionId:'a'.repeat(43),refreshToken:'b'.repeat(43),expiresAt:10000};
   const data={token:'access',session_id:saved.sessionId,refresh_token:'c'.repeat(43),expires_at:10000};
   let taken=0, persisted=0, entered=0, cleared=0; const calls=[];
@@ -12,7 +12,7 @@ function harness({health=true,mismatch=false,allowRestore=true,allowBind=true,ga
   const state={serverUrl:saved.scope.server,token:null,user:null};
   const ctx=vm.createContext({state,canRememberLogin:true,loginInProgress:false,AbortSignal,recoveryGate:gate || {initialize:async()=>({restoreAllowed:allowRestore}),bind:async()=>({ok:allowBind}),activate:async()=>true,endSession:async()=>true},sessionStorage:{setItem(){}},
     $:id=>elements[id],
-    remembered:{pointer:()=>({...saved.scope,sessionId:saved.sessionId}),take:async()=>{taken++;return saved;},save:async()=>{persisted++;}},
+    remembered:{pointer:()=>({...saved.scope,sessionId:saved.sessionId}),take:async()=>{taken++;if(takeError)throw takeError;return saved;},save:async()=>{persisted++;}},
     managedSession:{replace:(_base,value)=>{state.token=value.token;},clear:()=>{cleared++;state.token=null;}},
     checkServerBeforeLogin:async()=>{if(!health)throw Error('offline');},
     fetch:async(url,opts)=>{calls.push({url,opts}); return url.endsWith('/refresh')?{ok:true,json:async()=>data}:{ok:true,json:async()=>({user:{id:mismatch?8:7,username:'alice',must_change_password:false}})};},
@@ -41,4 +41,10 @@ test('real gate blocks startup after a previous locked process and does not cons
  const createGate=require('../renderer/lock-recovery-gate');let binds=0;
  const gate=createGate({bridge:{status:async()=>({enabled:true,armed:true,restoreAllowed:false}),bind:async()=>{binds++;return true;}}});
  const app=harness({gate});await app.run();assert.equal(app.taken,0);assert.equal(app.entered,0);assert.equal(binds,0);
+});
+
+test('unreadable saved credentials require password without sending a refresh',async()=>{
+ const app=harness({takeError:Error('Не удалось расшифровать сохранённый сеанс.')});await app.run();
+ assert.equal(app.taken,1);assert.equal(app.calls.length,0);assert.equal(app.entered,0);assert.equal(app.persisted,0);
+ assert.equal(app.state.token,null);assert.match(app.elements.loginError.textContent,/Войдите с паролем/);
 });
