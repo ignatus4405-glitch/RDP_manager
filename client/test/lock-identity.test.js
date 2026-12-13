@@ -57,3 +57,43 @@ test('failed and stale logout responses are never reported as confirmed',async()
  let resolve;const anchor=createLockIdentity({fetch:async(url)=>url.endsWith('/api/me')?response(200,{session_id:sid,user}):new Promise(r=>{resolve=r;})});
  await anchor.bind('https://example.test','token');const pending=anchor.revoke();assert.equal(await anchor.revoke(),false);anchor.clear();resolve(response(200,{}));assert.equal(await pending,false);
 });
+
+test('a delayed policy response cannot overwrite a token obtained by reauthentication',async()=>{
+ let finishPolicy,logoutToken;
+ const anchor=createLockIdentity({fetch:async(url,opts)=>{
+  if(url.endsWith('/api/security/lock-settings')) return new Promise(resolve=>{finishPolicy=resolve;});
+  if(url.endsWith('/api/auth/reauth')) return response(200,{token:'renewed-token',session_id:sid,user});
+  if(url.endsWith('/api/auth/logout')){logoutToken=opts.headers.Authorization;return response(200,{});}
+  return response(200,{session_id:sid,user});
+ }});
+ assert.equal(await anchor.bind('https://example.test','old-token'),true);
+ const policy=anchor.readPolicy('old-token');await new Promise(setImmediate);
+ assert.equal(typeof finishPolicy,'function');assert.deepEqual(await anchor.verify('password'),{status:'ok',token:'renewed-token'});
+ finishPolicy(response(200,{idle_minutes:15}));assert.equal(await policy,15);
+ assert.equal(await anchor.revoke(),true);assert.equal(logoutToken,'Bearer renewed-token');
+});
+test('an older policy request cannot overwrite a newer verified access token',async()=>{
+ let finishFirst,policyRequests=0,logoutToken;
+ const anchor=createLockIdentity({fetch:async(url,opts)=>{
+  if(url.endsWith('/api/security/lock-settings')){policyRequests++;if(policyRequests===1)return new Promise(resolve=>{finishFirst=resolve;});return response(200,{idle_minutes:15});}
+  if(url.endsWith('/api/auth/logout')){logoutToken=opts.headers.Authorization;return response(200,{});}
+  return response(200,{session_id:sid,user});
+ }});
+ await anchor.bind('https://example.test','old');const first=anchor.readPolicy('old');await new Promise(setImmediate);
+ assert.equal(await anchor.readPolicy('new'),15);finishFirst(response(200,{idle_minutes:15}));assert.equal(await first,15);
+ assert.equal(await anchor.revoke(),true);assert.equal(logoutToken,'Bearer new');
+});
+
+test('a later policy request may replace the token when the earlier response arrives first',async()=>{
+ let finishFirst,finishSecond,requests=0,logoutToken;
+ const anchor=createLockIdentity({fetch:async(url,opts)=>{
+  if(url.endsWith('/api/security/lock-settings')){requests++;return new Promise(resolve=>{if(requests===1)finishFirst=resolve;else finishSecond=resolve;});}
+  if(url.endsWith('/api/auth/logout')){logoutToken=opts.headers.Authorization;return response(200,{});}
+  return response(200,{session_id:sid,user});
+ }});
+ await anchor.bind('https://example.test','initial');const first=anchor.readPolicy('old');await new Promise(setImmediate);
+ const second=anchor.readPolicy('new');await new Promise(setImmediate);
+ finishFirst(response(200,{idle_minutes:15}));assert.equal(await first,15);
+ finishSecond(response(200,{idle_minutes:15}));assert.equal(await second,15);
+ assert.equal(await anchor.revoke(),true);assert.equal(logoutToken,'Bearer new');
+});

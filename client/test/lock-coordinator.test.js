@@ -130,3 +130,23 @@ test('a chooser becoming pending during token installation prevents reveal',asyn
  await c.start('https://example.test','token');a.monitor.emit('lock-screen');const result=c.verify(a.event(),'right');await new Promise(setImmediate);
  a.view.pending=true;release(true);assert.deepEqual(await result,{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(c.isLocked(),true);
 });
+
+test('out-of-order policy responses cannot restore an older timeout',async()=>{
+ const monitor=new EventEmitter();let idle=0,tick,policyCalls=0,releaseOld;monitor.getSystemIdleTime=()=>idle;
+ const ok=data=>({ok:true,status:200,json:async()=>data});
+ const fetch=async url=>{
+  if(url.endsWith('/lock-settings')) {
+   policyCalls++;if(policyCalls===1)return ok({idle_minutes:15});
+   if(policyCalls===2)return new Promise(resolve=>{releaseOld=resolve;});
+   return ok({idle_minutes:2});
+  }
+  return ok({user,session_id:sid});
+ };
+ class Window extends EventEmitter{constructor(){super();this.webContents=new EventEmitter();this.webContents.setWindowOpenHandler=()=>{};}loadFile(){}isDestroyed(){return false;}show(){}focus(){}}
+ const main={isDestroyed:()=>false,hide(){},show(){}};
+ const c=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:{setLocked(){}},installToken:async()=>true,exitSession:async()=>true,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}}});
+ assert.equal(await c.start('https://example.test','token'),true);
+ const old=c.updatePolicy('token');await new Promise(setImmediate);assert.equal(typeof releaseOld,'function');
+ assert.equal(await c.updatePolicy('token'),true);releaseOld(ok({idle_minutes:15}));assert.equal(await old,false);
+ idle=121;tick();assert.equal(c.isLocked(),true);
+});

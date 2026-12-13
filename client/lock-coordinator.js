@@ -9,7 +9,7 @@ const {createLockWindow} = require('./lock-window');
 function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindow, webAppView, installToken, exitSession, cancelExit = () => {}, cancelInteractions = () => {}, cancelInstall = () => {}, dialogGuard = null, recoveryGuard = null, onError = () => {}, timerOptions = {}, schedule}) {
   if (typeof installToken !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof cancelInteractions !== 'function' || typeof cancelInstall !== 'function' || typeof onError !== 'function' || (recoveryGuard && ['isArmed','bindIdentity'].some(name => typeof recoveryGuard[name] !== 'function')) || (dialogGuard && ['lock','unlock','activeCount'].some(name => typeof dialogGuard[name] !== 'function'))) throw new TypeError('Invalid lock dependencies');
   const identity = createLockIdentity({fetch});
-  let state = 'inactive', epoch = 0, pendingToken = null, earlySecurityEvent = null;
+  let state = 'inactive', epoch = 0, policyRevision = 0, pendingToken = null, earlySecurityEvent = null;
   const report = error => { try { onError(error); } catch {} };
   const cancelDelivery = () => { try { cancelInstall(); } catch (error) { report(error); } };
   function interactionsPending() {
@@ -87,8 +87,10 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
   // callers replace the bound identity. The timeout itself comes from server.
   async function updatePolicy(token) {
     if (state !== 'active') return false;
-    const version = epoch, minutes = await identity.readPolicy(token);
-    if (state !== 'active' || epoch !== version || minutes === null) return false;
+    const version = epoch, request = ++policyRevision, minutes = await identity.readPolicy(token);
+    // A slow older request must never undo a later policy refresh, including
+    // when that later refresh failed and the previous policy was retained.
+    if (state !== 'active' || epoch !== version || request !== policyRevision || minutes === null) return false;
     timer.update(minutes); return true;
   }
   // Main process calls this for OS lock/suspend while activation has not yet
