@@ -509,10 +509,10 @@ ipcMain.handle('ssh-editor-reset', (event, id) => { requireClientWindow(event); 
 ipcMain.handle('ssh-create-file', (event, id, side, directory, name) => { requireInteractiveClient(event); return sshSession.createFile(id, side, directory, name); });
 ipcMain.handle('ssh-create-link', (event, id, side, directory, name, target) => { requireInteractiveClient(event); return sshSession.createLink(id, side, directory, name, target); });
 ipcMain.handle('ssh-create-directory', (event, id, side, directory, name) => { requireInteractiveClient(event); return sshSession.createDirectory(id, side, directory, name); });
-ipcMain.handle('ssh-paste-files', (event, id, directory) => { requireInteractiveClient(event); return sshSession.pasteFiles(id, directory); });
+ipcMain.handle('ssh-paste-files', (event, id, directory) => { const current = captureInteractiveClient(event); return sshSession.pasteFiles(id, directory, current); });
 ipcMain.handle('ssh-local-list', (event, id, directory) => { return runInteractiveClient(event, () => sshSession.localList(id, directory)); });
-ipcMain.handle('ssh-transfer-between', (event, id, local, remote, name, direction) => { requireInteractiveClient(event); return sshSession.transferBetween(id, local, remote, name, direction); });
-ipcMain.handle('ssh-transfer', (event, id, remote, direction) => { requireInteractiveClient(event); return sshSession.transfer(id, remote, direction); });
+ipcMain.handle('ssh-transfer-between', (event, id, local, remote, name, direction) => { const current = captureInteractiveClient(event); return sshSession.transferBetween(id, local, remote, name, direction, current); });
+ipcMain.handle('ssh-transfer', (event, id, remote, direction) => { const current = captureInteractiveClient(event); return sshSession.transfer(id, remote, direction, current); });
 ipcMain.handle('rdp-virtual-available', (event) => { requireClientWindow(event); return process.platform === 'win32' && fs.existsSync(virtualClipboardExecutable); });
 ipcMain.handle('rdp-virtual-active', (event) => { requireClientWindow(event); return windowsVirtualClipboard.isActive(); });
 ipcMain.handle('rdp-virtual-publish', async (event, files, expectedFingerprint, asyncMode) => {

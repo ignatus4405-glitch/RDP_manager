@@ -129,15 +129,15 @@ test('late SFTP reads do not cross a lock and unlock transition',async()=>{
 test('real SFTP transfer continues through simulated IPC lock while new actions are denied',{timeout:30000},async t=>{
  const crypto=require('node:crypto'),os=require('node:os'),{Server}=require('ssh2'),{createSshSession}=require('../ssh-session');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'sftp-lock-test-'));const data=crypto.randomBytes(262151);
- fs.writeFileSync(path.join(root,'first.bin'),data);fs.writeFileSync(path.join(root,'second.bin'),data);
+ fs.writeFileSync(path.join(root,'first.bin'),data);fs.writeFileSync(path.join(root,'second.bin'),data);fs.writeFileSync(path.join(root,'pending.bin'),data);
  const {privateKey}=crypto.generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
- const files=new Map(),handles=new Map();let serial=0,releaseWrite,notifyWrite;
- const firstWrite=new Promise(resolve=>{notifyWrite=resolve;});
+ const files=new Map(),handles=new Map();let serial=0,releaseWrite,notifyWrite,releaseStat,notifyStat;
+ const firstWrite=new Promise(resolve=>{notifyWrite=resolve;}),pendingStat=new Promise(resolve=>{notifyStat=resolve;});
  const server=new Server({hostKeys:[privateKey]},client=>{
   client.on('error',()=>{});client.on('authentication',ctx=>ctx.method==='password'?ctx.accept():ctx.reject());
   client.on('ready',()=>client.on('session',accept=>accept().on('sftp',accept=>{
    const s=accept();s.on('error',()=>{});
-   s.on('LSTAT',(id,name)=>{const data=files.get(name);if(!data)return s.status(id,2);s.attrs(id,{mode:0o100644,size:data.length,uid:0,gid:0,atime:1,mtime:1});});
+   s.on('LSTAT',(id,name)=>{if(name==='/pending.bin'){releaseStat=()=>s.status(id,2);notifyStat();return;}const data=files.get(name);if(!data)return s.status(id,2);s.attrs(id,{mode:0o100644,size:data.length,uid:0,gid:0,atime:1,mtime:1});});
    s.on('OPEN',(id,name,flags)=>{if(flags & 2)files.set(name,Buffer.alloc(0));const handle=String(++serial);handles.set(handle,name);s.handle(id,Buffer.from(handle));});
    s.on('WRITE',(id,handle,offset,chunk)=>{const name=handles.get(handle.toString()),bytes=Buffer.from(chunk);
     const commit=()=>{const old=files.get(name),next=Buffer.alloc(Math.max(old.length,offset+bytes.length));old.copy(next);bytes.copy(next,offset);files.set(name,next);s.status(id,0);};
@@ -161,14 +161,20 @@ test('real SFTP transfer continues through simulated IPC lock while new actions 
  assert.equal(locked,true);releaseWrite();assert.equal((await transfer).ok,true);assert.deepEqual(files.get('/first.bin'),data);assert.equal(files.has('/second.bin'),false);
  locked=false;revision++;assert.equal((await a.handlers.get('ssh-transfer-between')(event,id,root,'/','second.bin','upload')).ok,true);
  assert.deepEqual(files.get('/second.bin'),data);
+ // Delay destination checking until a lock and unlock have occurred. The
+ // request began unlocked but no transfer may start under the old revision.
+ const preflight=a.handlers.get('ssh-transfer-between')(event,id,root,'/','pending.bin','upload');
+ await pendingStat;locked=true;revision++;locked=false;revision++;releaseStat();
+ await assert.rejects(preflight,/блокировки изменилось/);assert.equal(files.has('/pending.bin'),false);
 });
 
 test('SFTP save IPC supplies a main-process authorization invalidated by lock or coordinator replacement',async()=>{
- const leases=[];const sshSession={editorSave:(_id,_token,_text,current)=>{leases.push(current);},propertiesSave:(_id,_token,_changes,current)=>{leases.push(current);},operate:(_id,_side,_dir,_name,_action,_value,current)=>{leases.push(current);}};
+ const leases=[];const sshSession={editorSave:(_id,_token,_text,current)=>{leases.push(current);},propertiesSave:(_id,_token,_changes,current)=>{leases.push(current);},operate:(_id,_side,_dir,_name,_action,_value,current)=>{leases.push(current);},transfer:(_id,_remote,_dir,current)=>{leases.push(current);},transferBetween:(_id,_local,_remote,_name,_dir,current)=>{leases.push(current);},pasteFiles:(_id,_dir,current)=>{leases.push(current);}};
  const a=await harness(false,()=>null,{sshSession});let locked=false,revision=1;const coordinator={isLocked:()=>locked,securityRevision:()=>revision};a.setCoordinator(coordinator);
  const event={sender:a.window.webContents,senderFrame:a.window.webContents.mainFrame};
  a.handlers.get('ssh-editor-save')(event,'id','token','text');a.handlers.get('ssh-properties-save')(event,'id','token',{});a.handlers.get('ssh-operate')(event,'id','remote','/','file','delete');
- assert.deepEqual(leases.map(fn=>fn()),[true,true,true]);locked=true;assert.deepEqual(leases.map(fn=>fn()),[false,false,false]);
- locked=false;revision++;assert.deepEqual(leases.map(fn=>fn()),[false,false,false]);
- a.handlers.get('ssh-editor-save')(event,'id','token','text');assert.equal(leases[3](),true);a.setCoordinator({isLocked:()=>false,securityRevision:()=>revision});assert.equal(leases[3](),false);
+ a.handlers.get('ssh-transfer')(event,'id','/','upload');a.handlers.get('ssh-transfer-between')(event,'id','local','/','name','upload');a.handlers.get('ssh-paste-files')(event,'id','/');
+ assert.deepEqual(leases.map(fn=>fn()),[true,true,true,true,true,true]);locked=true;assert.deepEqual(leases.map(fn=>fn()),[false,false,false,false,false,false]);
+ locked=false;revision++;assert.deepEqual(leases.map(fn=>fn()),[false,false,false,false,false,false]);
+ a.handlers.get('ssh-editor-save')(event,'id','token','text');assert.equal(leases[6](),true);a.setCoordinator({isLocked:()=>false,securityRevision:()=>revision});assert.equal(leases[6](),false);
 });
