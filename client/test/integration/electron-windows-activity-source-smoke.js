@@ -18,7 +18,9 @@ async function run(){
   child=spawn(...args);child.stdout.on('data',data=>{output+=data.toString();ready=output.includes('READY\n');heartbeat=output.includes('ALIVE\n');});return child;
  }});
  tracker=createApplicationIdleTracker({startInput:input});tracker.start();
- await waitFor(()=>ready && heartbeat,'native hook startup and heartbeat');assert.ok(tracker.idleSeconds()>=0);
+ try { await waitFor(()=>ready && heartbeat,'native hook startup and heartbeat'); }
+ catch(error) { error.message+=`; output=${JSON.stringify(output)}; exit=${child?.exitCode}; signal=${child?.signalCode}`; throw error; }
+ assert.ok(tracker.idleSeconds()>=0);
  child.kill();await waitFor(()=>{try{tracker.idleSeconds();return false;}catch{return true;}},'native hook failure detection');
  console.log('Windows activity helper started, emitted a heartbeat and failed closed after termination; physical input not tested');
 }

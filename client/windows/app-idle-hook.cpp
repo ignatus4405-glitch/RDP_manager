@@ -44,8 +44,9 @@ int main(int argc, char** argv) {
   keyHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard, GetModuleHandleW(nullptr), 0);
   mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouse, GetModuleHandleW(nullptr), 0);
   if (!keyHook || !mouseHook) { if (keyHook) UnhookWindowsHookEx(keyHook); if (mouseHook) UnhookWindowsHookEx(mouseHook); return 3; }
-  if (!SetTimer(nullptr, 1, 1000, nullptr)) { UnhookWindowsHookEx(keyHook); UnhookWindowsHookEx(mouseHook); return 4; }
-  if (!writeLine("READY\n", 6)) { KillTimer(nullptr, 1); UnhookWindowsHookEx(keyHook); UnhookWindowsHookEx(mouseHook); return 5; }
+  const UINT_PTR timerId = SetTimer(nullptr, 0, 1000, nullptr);
+  if (!timerId) { UnhookWindowsHookEx(keyHook); UnhookWindowsHookEx(mouseHook); return 4; }
+  if (!writeLine("READY\n", 6)) { KillTimer(nullptr, timerId); UnhookWindowsHookEx(keyHook); UnhookWindowsHookEx(mouseHook); return 5; }
   std::thread writer([] {
     while (alive) {
       std::unique_lock<std::mutex> lock(guard);
@@ -65,11 +66,11 @@ int main(int argc, char** argv) {
   });
   reader.detach();
   while (alive && GetMessage(&message, nullptr, 0, 0) > 0) {
-    if (message.message == WM_TIMER && message.wParam == 1) {
+    if (message.message == WM_TIMER && message.wParam == timerId) {
       if (!IsWindow(target)) break;
       pendingHeartbeat = true; wake.notify_one();
     } else { TranslateMessage(&message); DispatchMessage(&message); }
   }
-  KillTimer(nullptr, 1); UnhookWindowsHookEx(keyHook); UnhookWindowsHookEx(mouseHook);
+  KillTimer(nullptr, timerId); UnhookWindowsHookEx(keyHook); UnhookWindowsHookEx(mouseHook);
   alive = false; wake.notify_one(); writer.join(); return 0;
 }
