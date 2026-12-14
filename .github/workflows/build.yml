@@ -175,6 +175,20 @@ jobs:
             exit $code
           }
 
+      - name: Экспериментальный источник активности Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual C++ build tools not found' }
+          $envscript = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $test = Join-Path $env:RUNNER_TEMP 'app-idle-hook-filter-test.exe'
+          $env:RDP_IDLE_HOOK_FIXTURE = Join-Path $env:RUNNER_TEMP 'app-idle-hook-fixture.exe'
+          cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook-test.cpp /Fe:`"$test`" /link user32.lib && `"$test`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook.cpp /Fe:`"$env:RDP_IDLE_HOOK_FIXTURE`" /link user32.lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & node_modules/.bin/electron.cmd client/test/integration/electron-windows-activity-source-smoke.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Проверка сертификата на настоящем Windows RDP
         if: runner.os == 'Windows'
         shell: pwsh
