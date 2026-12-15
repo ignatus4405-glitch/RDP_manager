@@ -43,3 +43,23 @@ test('experimental input source failure causes the composed idle controller to l
  controller.start(15);a.source().unavailable(Error('hook stopped'));tick();assert.equal(reason,'idle-unavailable');assert.equal(controller.isLocked(),true);
  controller.stop();a.tracker.stop();
 });
+
+
+test('composed controller checks the expired idle deadline before recording activity',()=>{
+ const {EventEmitter}=require('node:events'),{createIdleLockController}=require('../idle-lock-controller');
+ let time=0,source,controller,tick;const power=new EventEmitter();
+ const tracker=createApplicationIdleTracker({now:()=>time,beforeActivity:()=>controller.check(),startInput:value=>{source=value;return()=>{};}});
+ power.getSystemIdleTime=()=>tracker.idleSeconds();
+ controller=createIdleLockController({powerMonitor:power,onLock:()=>tracker.lock(),setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}});
+ tracker.start();controller.start(15);time=899999;source.note();assert.equal(controller.isLocked(),false);
+ time=1799999;source.note();assert.equal(controller.isLocked(),true);assert.equal(tracker.idleSeconds(),900);
+ time=1800000;tracker.unlock();controller.unlock();tick();assert.equal(controller.isLocked(),false);
+ controller.stop();tracker.stop();
+});
+
+test('pre-activity guard failure and teardown during guard never record input',()=>{
+ let time=0,source,tracker;tracker=createApplicationIdleTracker({now:()=>time,beforeActivity:()=>{throw Error('guard failed');},startInput:value=>{source=value;return()=>{};}});
+ tracker.start();time=100;source.note();assert.throws(()=>tracker.idleSeconds(),/guard failed/);tracker.stop();
+ tracker=createApplicationIdleTracker({now:()=>time,beforeActivity:()=>tracker.stop(),startInput:value=>{source=value;return()=>{};}});
+ tracker.start();time=200;source.note();assert.throws(()=>tracker.idleSeconds(),/не запущено/);
+});

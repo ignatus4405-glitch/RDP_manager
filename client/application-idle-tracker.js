@@ -3,8 +3,8 @@
 // hook, or production lock. The input source MUST attribute actual user input
 // to the manager's windows; web content and remote traffic are not trusted.
 const {performance} = require('node:perf_hooks');
-function createApplicationIdleTracker({startInput, now = () => performance.now()} = {}) {
-  if (typeof startInput !== 'function' || typeof now !== 'function') throw new TypeError('Invalid activity tracker dependencies');
+function createApplicationIdleTracker({startInput, now = () => performance.now(), beforeActivity = () => {}} = {}) {
+  if (typeof startInput !== 'function' || typeof now !== 'function' || typeof beforeActivity !== 'function') throw new TypeError('Invalid activity tracker dependencies');
   let state = 'stopped', generation = 0, lastTime = null, lastActivity = null, teardown = null, failure = null;
   function clock() {
     const value = now();
@@ -25,7 +25,13 @@ function createApplicationIdleTracker({startInput, now = () => performance.now()
       // callbacks and input while locked; neither grants another session time.
       const note = () => {
         if (current !== generation || state !== 'active' || failure) return;
-        try { lastActivity = clock(); } catch (error) { fail(error); }
+        try {
+          // A delayed timer must not let the first input after the deadline
+          // reset inactivity before the controller has checked the old value.
+          beforeActivity();
+          if (current !== generation || state !== 'active' || failure) return;
+          lastActivity = clock();
+        } catch (error) { fail(error); }
       };
       const unavailable = error => { if (current === generation && state !== 'stopped') fail(error); };
       const dispose = startInput({note, unavailable});
