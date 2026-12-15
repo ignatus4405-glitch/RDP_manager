@@ -34,3 +34,16 @@ test('real adapter heartbeat failure immediately locks the composition',()=>{
  controller.start(15);child.stdout.emit('data',Buffer.from('READY\n'));time=5001;tickSource();
  assert.equal(reason,'idle-unavailable');assert.equal(controller.isLocked(),true);assert.throws(()=>controller.unlock(),/unavailable/);controller.stop();
 });
+
+test('source failure while locked invalidates a pending unlock, but stale sources cannot relock a later run',()=>{
+ const relocks=[];const a=fixture({onRelock:reason=>relocks.push(reason)});
+ a.controller.start(15);const old=a.source();a.power.emit('lock-screen');old.unavailable(Error('lost'));
+ assert.deepEqual(relocks,['idle-unavailable']);assert.throws(()=>a.controller.unlock(),/lost/);
+ a.controller.stop();a.controller.start(15);a.power.emit('lock-screen');old.unavailable(Error('late old failure'));
+ assert.deepEqual(relocks,['idle-unavailable']);assert.equal(a.controller.unlock(),true);a.controller.stop();
+});
+
+test('relock callback failure is reported and cannot make a failed source unlockable',()=>{
+ const a=fixture({onRelock:()=>{throw Error('relock failed');}});a.controller.start(15);a.power.emit('lock-screen');a.source().unavailable(Error('lost'));
+ assert.match(a.errors[0].message,/relock failed/);assert.equal(a.controller.isLocked(),true);assert.throws(()=>a.controller.unlock(),/lost/);a.controller.stop();
+});

@@ -6,15 +6,27 @@ const {createApplicationIdleTracker} = require('./application-idle-tracker');
 const {createIdleLockController} = require('./idle-lock-controller');
 
 function createApplicationIdleController({powerMonitor, startInput, onLock, onRelock, onError, now, intervalMs, setIntervalFn, clearIntervalFn} = {}) {
-  if (!powerMonitor || typeof powerMonitor.on !== 'function' || typeof powerMonitor.removeListener !== 'function' || typeof startInput !== 'function' || typeof onLock !== 'function') throw new TypeError('Invalid application idle dependencies');
-  let controller, active = false;
+  if (!powerMonitor || typeof powerMonitor.on !== 'function' || typeof powerMonitor.removeListener !== 'function' || typeof startInput !== 'function' || typeof onLock !== 'function' || (onRelock !== undefined && typeof onRelock !== 'function') || (onError !== undefined && typeof onError !== 'function')) throw new TypeError('Invalid application idle dependencies');
+  let controller, active = false, generation = 0;
   const tracker = createApplicationIdleTracker({
     now,
     beforeActivity: () => { if (active) controller.check(); },
-    startInput: callbacks => startInput({
-      note: callbacks.note,
-      unavailable: error => { callbacks.unavailable(error); if (active) controller.check(); },
-    }),
+    startInput: callbacks => {
+      const current = generation;
+      return startInput({
+        note: callbacks.note,
+        unavailable: error => {
+          if (current !== generation) return;
+          callbacks.unavailable(error);
+          if (!active) return;
+          if (!controller.isLocked()) controller.check();
+          else {
+            // Invalidate an in-flight password proof even while already locked.
+            try { onRelock?.('idle-unavailable'); } catch (failure) { try { onError?.(failure); } catch {} }
+          }
+        },
+      });
+    },
   });
   const monitor = {
     on: (...args) => powerMonitor.on(...args),
@@ -31,9 +43,10 @@ function createApplicationIdleController({powerMonitor, startInput, onLock, onRe
   return {
     start(minutes) {
       if (active) throw new Error('Application idle controller already started');
-      tracker.start();
+      generation++;
+      try { tracker.start(); } catch (error) { generation++; throw error; }
       try { active = true; controller.start(minutes); }
-      catch (error) { active = false; controller.stop(); tracker.stop(); throw error; }
+      catch (error) { active = false; generation++; controller.stop(); tracker.stop(); throw error; }
     },
     update(minutes) { if (!active) throw new Error('Application idle controller not started'); controller.update(minutes); },
     check() { if (active) controller.check(); },
@@ -45,7 +58,7 @@ function createApplicationIdleController({powerMonitor, startInput, onLock, onRe
     },
     stop() {
       if (!active) return;
-      active = false;
+      active = false; generation++;
       try { controller.stop(); } finally { tracker.stop(); }
     },
     isLocked: () => controller.isLocked(),
