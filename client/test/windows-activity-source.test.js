@@ -33,3 +33,18 @@ test('dead helper invalidates the actual experimental activity tracker',()=>{
  const tracker=createApplicationIdleTracker({startInput:input,now:()=>now});tracker.start();child.stdout.emit('data',Buffer.from('READY\n'));now=3000;child.stdout.emit('data',Buffer.from('ACTIVITY\n'));assert.equal(tracker.idleSeconds(),0);
  now=5001;tick();assert.throws(()=>tracker.idleSeconds(),/unavailable/);child.stdout.emit('data',Buffer.from('ALIVE\n'));assert.throws(()=>tracker.idleSeconds(),/unavailable/);tracker.stop();
 });
+
+
+test('late protocol messages cannot revive the source before a delayed timer callback',()=>{
+ for(const value of ['READY\n','ALIVE\n','ACTIVITY\n','ALIVE\nACTIVITY\n']){
+  const a=setup();if(value !== 'READY\n') a.child.stdout.emit('data',Buffer.from('READY\n'));
+  a.time(5001);a.child.stdout.emit('data',Buffer.from(value));
+  assert.equal(a.failures(),1,value);assert.equal(a.notes(),0,value);a.tick();assert.equal(a.failures(),1);a.dispose();
+ }
+});
+
+test('messages at the deadline are accepted, but a clock regression in protocol fails closed',()=>{
+ const a=setup();a.child.stdout.emit('data',Buffer.from('READY\n'));a.time(5000);a.child.stdout.emit('data',Buffer.from('ALIVE\nACTIVITY\n'));
+ assert.equal(a.notes(),1);assert.equal(a.failures(),0);a.time(4999);a.child.stdout.emit('data',Buffer.from('ACTIVITY\n'));
+ assert.equal(a.failures(),1);assert.equal(a.notes(),1);a.dispose();
+});

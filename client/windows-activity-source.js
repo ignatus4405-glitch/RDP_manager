@@ -38,8 +38,12 @@ function createWindowsActivitySource({executable, handle, spawnProcess = spawn, 
           let pos;
           while ((pos = buffer.indexOf('\n')) !== -1) {
             const line = buffer.slice(0, pos); buffer = buffer.slice(pos + 1);
-            if (line === 'READY' && !ready) { ready = true; lastHeartbeat = readClock(); }
-            else if (line === 'ALIVE' && ready) lastHeartbeat = readClock();
+            // Do not let a late queued heartbeat or input revive a source whose
+            // deadline has already elapsed, even if the timer callback is late.
+            const receivedAt = readClock();
+            if (receivedAt - lastHeartbeat > timeoutMs) return fail();
+            if (line === 'READY' && !ready) { ready = true; lastHeartbeat = receivedAt; }
+            else if (line === 'ALIVE' && ready) lastHeartbeat = receivedAt;
             else if (line === 'ACTIVITY' && ready) note();
             else return fail();
           }
