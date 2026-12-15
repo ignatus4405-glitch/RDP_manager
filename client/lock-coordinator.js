@@ -33,7 +33,7 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
   let screen;
   const timer = createIdleLockController({
     ...timerOptions, powerMonitor, onError:report,
-    onLock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; screen.show(); },
+    onLock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; if (screen.isLocked()) screen.invalidate(); screen.show(); },
     onRelock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; screen.invalidate(); },
   });
   screen = createLockWindow({
@@ -54,7 +54,15 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
       const installed = await installToken(token, boundIdentity);
       return installed === true && state === 'active' && timer.isLocked() && version === epoch && !interactionsPending();
     },
-    onUnlocked:() => { pendingToken = null; epoch++; timer.unlock(); dialogGuard?.unlock(); },
+    // Commit the timer and dialog state before the parent can be shown. If a
+    // prerequisite or reveal fails, re-latch the timer and reapply barriers.
+    commitReveal:() => {
+      if (!timer.isLocked() || !timer.unlock()) return false;
+      dialogGuard?.unlock();
+      return true;
+    },
+    rollbackReveal:() => { if (!timer.isLocked()) timer.lock('reveal-failed'); },
+    onUnlocked:() => { pendingToken = null; epoch++; },
     exitSession:async force => {
       const version = epoch;
       if (state !== 'active' || !timer.isLocked()) return false;

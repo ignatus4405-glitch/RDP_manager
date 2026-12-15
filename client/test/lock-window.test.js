@@ -3,7 +3,7 @@ const {test}=require('node:test'), assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events');
 const {pathToFileURL}=require('node:url');
 const {createLockWindow,lockPage}=require('../lock-window');
-function setup({verify=async()=> 'ok',exit=async()=>true,failReveal=false}={}) {
+function setup({verify=async()=> 'ok',exit=async()=>true,failReveal=false,commitReveal=()=>true,rollbackReveal=()=>{}}={}) {
   const windows=[], calls=[], scheduled=[];
   class Window extends EventEmitter {
     constructor(options){super();this.options=options;this.destroyed=false;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=fn=>{this.openHandler=fn;};windows.push(this);}
@@ -13,7 +13,7 @@ function setup({verify=async()=> 'ok',exit=async()=>true,failReveal=false}={}) {
   }
   const main={visible:true,isDestroyed:()=>false,hide(){this.visible=false;calls.push('main-hide');},show(){this.visible=true;calls.push('main-show');}};
   const web={setLocked(value){calls.push('web-'+value);if(!value&&failReveal)throw Error('view failure');}};
-  const errors=[],manager=createLockWindow({BrowserWindow:Window,getMainWindow:()=>main,webAppView:web,verifyPassword:verify,exitSession:exit,onFailure:e=>errors.push(e),schedule:fn=>scheduled.push(fn)});
+  const errors=[],manager=createLockWindow({BrowserWindow:Window,getMainWindow:()=>main,webAppView:web,verifyPassword:verify,exitSession:exit,commitReveal,rollbackReveal,onFailure:e=>errors.push(e),schedule:fn=>scheduled.push(fn)});
   return {manager,windows,calls,main,errors,scheduled,event:()=>({sender:windows[0].webContents,senderFrame:windows[0].webContents.mainFrame})};
 }
 test('lock hides parent and web view, blocks close and protects its document',async()=>{
@@ -134,4 +134,17 @@ test('repeated initial protection failures exhaust recovery without showing a lo
  const manager=createLockWindow({BrowserWindow:class {},getMainWindow:()=>a.main,webAppView:{setLocked(){attempts++;throw Error('view failed');}},verifyPassword:async()=> 'ok',exitSession:async()=>true,schedule:fn=>queue.push(fn)});
  assert.throws(()=>manager.show(),/view failed/);for(let i=0;i<3;i++){assert.equal(queue.length,1);queue.shift()();}
  assert.equal(attempts,4);assert.equal(queue.length,0);assert.equal(manager.isLocked(),true);assert.equal(a.main.visible,false);
+});
+
+
+test('synchronous commit must succeed before the window or view is shown',async()=>{
+ for(const commit of [()=>false,()=>{throw Error('source unavailable');}]){
+  let rollbacks=0;const a=setup({commitReveal:commit,rollbackReveal:()=>{rollbacks++;}});a.manager.show();
+  assert.deepEqual(await a.manager.verify(a.event(),'password'),{ok:false,code:'offline'});
+  assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);assert.equal(a.calls.includes('main-show'),false);assert.equal(rollbacks,1);
+ }
+});
+test('a security event reentering the reveal transition rolls it back',async()=>{
+ let a,rollbacks=0;a=setup({commitReveal:()=>{a.manager.invalidate();return true;},rollbackReveal:()=>{rollbacks++;}});a.manager.show();
+ assert.deepEqual(await a.manager.verify(a.event(),'password'),{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(a.calls.includes('main-show'),false);assert.equal(a.manager.isLocked(),true);assert.equal(rollbacks,1);
 });

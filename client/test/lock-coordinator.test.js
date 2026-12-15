@@ -222,3 +222,24 @@ test('initial view protection failure is retried by the locked coordinator',asyn
  scheduled.shift()();assert.equal(a.view.locked,true);assert.equal(a.windows.length,1);assert.equal(a.main.visible,false);
  assert.deepEqual(await c.verify(a.event(),'right'),{ok:true});assert.equal(a.main.visible,true);assert.equal(c.stop(),true);
 });
+
+
+test('failed dialog unlock rolls the timer back before any window is shown',async()=>{
+ let fail=true;const errors=[];const dialog={lock(){},unlock(){if(fail)throw Error('dialog unlock failed');},activeCount:()=>0};
+ const a=setup({dialogGuard:dialog,onError:e=>errors.push(e)});fail=false;await a.coordinator.start('https://example.test','token');a.monitor.emit('lock-screen');fail=true;
+ assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(a.coordinator.isLocked(),true);assert.equal(a.coordinator.stop(),false);
+ fail=false;assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:true});assert.equal(a.main.visible,true);assert.ok(errors.length);a.coordinator.stop();
+});
+
+test('synchronous OS lock during window reveal cancels unlock and restores protection',async()=>{
+ const a=setup();await a.coordinator.start('https://example.test','token');a.monitor.emit('lock-screen');
+ a.main.show=function(){this.visible=true;a.monitor.emit('lock-screen');};
+ assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(a.coordinator.isLocked(),true);assert.equal(a.coordinator.stop(),false);
+});
+
+
+test('security event while restoring the view prevents the parent from being shown',async()=>{
+ const a=setup();await a.coordinator.start('https://example.test','token');a.monitor.emit('lock-screen');let shown=0;
+ const set=a.view.setLocked;a.view.setLocked=function(value){set.call(this,value);if(!value)a.monitor.emit('lock-screen');};a.main.show=()=>{shown++;};
+ assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(shown,0);assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(a.coordinator.isLocked(),true);
+});

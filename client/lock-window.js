@@ -7,8 +7,8 @@ const lockPreload = path.join(__dirname, 'preload-lock.js');
 // Isolated main-process lock window. Not wired into the app yet. The caller's
 // verifier must contact the server and check the same user's current session;
 // this object never accepts a boolean supplied by the lock renderer itself.
-function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassword, exitSession, cancelExit = () => {}, beforeReveal = async () => true, onUnlocked = () => {}, onFailure = () => {}, schedule = (fn) => { const timer = setTimeout(fn, 100); timer.unref?.(); }}) {
-  if (typeof BrowserWindow !== 'function' || typeof getMainWindow !== 'function' || !webAppView || typeof webAppView.setLocked !== 'function' || typeof verifyPassword !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof beforeReveal !== 'function' || typeof schedule !== 'function') throw new TypeError('Invalid lock dependencies');
+function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassword, exitSession, cancelExit = () => {}, beforeReveal = async () => true, commitReveal = () => true, rollbackReveal = () => {}, onUnlocked = () => {}, onFailure = () => {}, schedule = (fn) => { const timer = setTimeout(fn, 100); timer.unref?.(); }}) {
+  if (typeof BrowserWindow !== 'function' || typeof getMainWindow !== 'function' || !webAppView || typeof webAppView.setLocked !== 'function' || typeof verifyPassword !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof beforeReveal !== 'function' || typeof commitReveal !== 'function' || typeof rollbackReveal !== 'function' || typeof schedule !== 'function') throw new TypeError('Invalid lock dependencies');
   let win = null, locked = false, pending = false, allowClose = false, viewSecured = false, parentSecured = false, lockedMain = null, generation = 0, recoveryAttempts = 0, recoveryPending = null;
   function main() { const current = getMainWindow(); return current && !current.isDestroyed() ? current : null; }
   function report(error) { try { onFailure(error); } catch {} }
@@ -98,13 +98,20 @@ function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassw
       const window = main();
       if (!window || window !== lockedMain || !parentSecured || !viewSecured) return {ok:false, code:'offline'};
       try {
+        // The caller must synchronously commit safety prerequisites while the
+        // parent and view are still hidden. Never await inside this transition.
+        if (commitReveal() !== true) throw new Error('Unlock prerequisites unavailable');
+        if (!locked || generation !== revision || current !== win || main() !== window) throw new Error('Unlock invalidated');
         webAppView.setLocked(false, 'idle-lock');
+        if (!locked || generation !== revision || current !== win || main() !== window) throw new Error('Unlock invalidated');
         window.show();
+        if (!locked || generation !== revision || current !== win || main() !== window) throw new Error('Unlock invalidated');
       } catch (error) {
         parentSecured = false;
         try { window.hide(); parentSecured = true; } catch {}
         viewSecured = false;
         try { webAppView.setLocked(true, 'idle-lock'); viewSecured = true; } catch {}
+        try { rollbackReveal(); } catch (failure) { report(failure); }
         report(error);
         return {ok:false, code:'offline'};
       }
