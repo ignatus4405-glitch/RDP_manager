@@ -3,7 +3,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url');
 const {createLockCoordinator}=require('../lock-coordinator');
 const sid='s'.repeat(43), user={id:1,username:'alice',disabled:false,must_change_password:false};
-function setup({install=async()=>true,exit=async()=>true,dialogGuard=null,onError=()=>{},cancelInteractions=()=>{},cancelInstall=()=>{},schedule=()=>{}}={}){
+function setup({install=async()=>true,exit=async()=>true,dialogGuard=null,onError=()=>{},cancelInteractions=()=>{},cancelInstall=()=>{},schedule=()=>{},timerFactory}={}){
  let tick, idle=0, minutes=15, password='right', policyStatus=200;const calls=[],windows=[],monitor=new EventEmitter();monitor.getSystemIdleTime=()=>idle;
  const response=(status,data)=>({ok:status===200,status,json:async()=>data});
  const fetch=async(url,options)=>{
@@ -15,7 +15,7 @@ function setup({install=async()=>true,exit=async()=>true,dialogGuard=null,onErro
  class Window extends EventEmitter{constructor(){super();this.dead=false;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};windows.push(this);}loadFile(file){this.webContents.mainFrame.url=pathToFileURL(file).href;} isDestroyed(){return this.dead;}destroy(){this.dead=true;this.emit('closed');}close(){this.destroy();}focus(){}show(){}}
  const main={visible:true,isDestroyed:()=>false,hide(){this.visible=false;},show(){this.visible=true;}};
  const view={locked:false,pending:false,setLocked(v){this.locked=v;},hasPendingInteractions(){return this.pending;}};
- const coordinator=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:view,installToken:install,exitSession:exit,dialogGuard,onError,cancelInteractions,cancelInstall,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}},schedule});
+ const coordinator=createLockCoordinator({recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},fetch,powerMonitor:monitor,BrowserWindow:Window,getMainWindow:()=>main,webAppView:view,installToken:install,exitSession:exit,dialogGuard,onError,cancelInteractions,cancelInstall,timerFactory,timerOptions:{setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{}},schedule});
  return {coordinator,calls,windows,main,view,monitor,tick:()=>tick(),setIdle:n=>{idle=n;},setMinutes:n=>{minutes=n;},failPolicy:()=>{policyStatus=503;},event:()=>{const w=windows.at(-1);return {sender:w.webContents,senderFrame:w.webContents.mainFrame};}};
 }
 test('server policy triggers lock; only verified token reaches installer and no token reaches lock document',async()=>{
@@ -242,4 +242,36 @@ test('security event while restoring the view prevents the parent from being sho
  const a=setup();await a.coordinator.start('https://example.test','token');a.monitor.emit('lock-screen');let shown=0;
  const set=a.view.setLocked;a.view.setLocked=function(value){set.call(this,value);if(!value)a.monitor.emit('lock-screen');};a.main.show=()=>{shown++;};
  assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(shown,0);assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(a.coordinator.isLocked(),true);
+});
+
+
+test('experimental application timer drives coordinator and rejects a failed source while password proof is pending',async()=>{
+ const {createApplicationIdleController}=require('../application-idle-controller');let time=0,source,release,installs=0;
+ const timerFactory=options=>createApplicationIdleController({...options,now:()=>time,startInput:callbacks=>{source=callbacks;return()=>{};}});
+ const a=setup({timerFactory,install:()=>++installs===1?new Promise(resolve=>{release=resolve;}):Promise.resolve(true)});
+ assert.equal(await a.coordinator.start('https://example.test','token'),true);time=900000;source.note();
+ assert.equal(a.coordinator.isLocked(),true);assert.equal(a.main.visible,false);
+ const proof=a.coordinator.verify(a.event(),'right');await new Promise(setImmediate);assert.equal(typeof release,'function');
+ source.unavailable(Error('lost helper'));release(true);assert.deepEqual(await proof,{ok:false,code:'stale'});
+ assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(a.coordinator.isLocked(),true);
+ assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(a.main.visible,false);
+});
+
+test('experimental source failure inside reveal commit relocks before parent is shown',async()=>{
+ const {createApplicationIdleController}=require('../application-idle-controller');let source,fail=false,shows=0;
+ const timerFactory=options=>createApplicationIdleController({...options,startInput:callbacks=>{source=callbacks;return()=>{};}});
+ const dialog={lock(){},unlock(){if(fail)source.unavailable(Error('lost helper'));},activeCount:()=>0};
+ const a=setup({timerFactory,dialogGuard:dialog});assert.equal(await a.coordinator.start('https://example.test','token'),true);a.monitor.emit('lock-screen');
+ a.main.show=()=>{shows++;};fail=true;assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:false,code:'offline'});
+ assert.equal(shows,0);assert.equal(a.main.visible,false);assert.equal(a.view.locked,true);assert.equal(a.coordinator.isLocked(),true);
+});
+
+test('experimental timer unlocks after proof and rolls back if the view cannot be restored',async()=>{
+ const {createApplicationIdleController}=require('../application-idle-controller');let source,time=0;
+ const timerFactory=options=>createApplicationIdleController({...options,now:()=>time,startInput:callbacks=>{source=callbacks;return()=>{};}});
+ const a=setup({timerFactory});await a.coordinator.start('https://example.test','token');time=900000;source.note();
+ const set=a.view.setLocked;let fail=true;a.view.setLocked=function(value){if(!value&&fail)throw Error('view failed');return set.call(this,value);};
+ assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(a.coordinator.isLocked(),true);
+ fail=false;assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:true});assert.equal(a.main.visible,true);assert.equal(a.coordinator.isLocked(),false);
+ time=1799999;source.note();assert.equal(a.coordinator.isLocked(),false);time=2699999;source.note();assert.equal(a.coordinator.isLocked(),true);assert.equal(a.main.visible,false);
 });

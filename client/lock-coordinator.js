@@ -6,8 +6,9 @@ const {createLockWindow} = require('./lock-window');
 // Composition only; not registered in main.js. Integration must authenticate
 // all IPC senders, protect/hide native dialogs and windows, and supply a token
 // installer that acknowledges the SAME renderer/session before showing it.
-function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindow, webAppView, installToken, exitSession, cancelExit = () => {}, cancelInteractions = () => {}, cancelInstall = () => {}, dialogGuard = null, recoveryGuard = null, onError = () => {}, timerOptions = {}, schedule}) {
-  if (typeof installToken !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof cancelInteractions !== 'function' || typeof cancelInstall !== 'function' || typeof onError !== 'function' || (recoveryGuard && ['isArmed','bindIdentity'].some(name => typeof recoveryGuard[name] !== 'function')) || (dialogGuard && ['lock','unlock','activeCount'].some(name => typeof dialogGuard[name] !== 'function'))) throw new TypeError('Invalid lock dependencies');
+// timerFactory is main-process-only; the experimental input source is opt-in.
+function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindow, webAppView, installToken, exitSession, cancelExit = () => {}, cancelInteractions = () => {}, cancelInstall = () => {}, dialogGuard = null, recoveryGuard = null, onError = () => {}, timerOptions = {}, timerFactory = createIdleLockController, schedule}) {
+  if (typeof installToken !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof cancelInteractions !== 'function' || typeof cancelInstall !== 'function' || typeof onError !== 'function' || typeof timerFactory !== 'function' || (recoveryGuard && ['isArmed','bindIdentity'].some(name => typeof recoveryGuard[name] !== 'function')) || (dialogGuard && ['lock','unlock','activeCount'].some(name => typeof dialogGuard[name] !== 'function'))) throw new TypeError('Invalid lock dependencies');
   const identity = createLockIdentity({fetch});
   let state = 'inactive', epoch = 0, policyRevision = 0, pendingToken = null, earlySecurityEvent = null, dialogLockFailed = false, interactionCancelFailed = false, tokenCancelFailed = false;
   const report = error => { try { onError(error); } catch {} };
@@ -31,7 +32,7 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
     catch (error) { report(error); return true; }
   }
   let screen;
-  const timer = createIdleLockController({
+  const timer = timerFactory({
     ...timerOptions, powerMonitor, onError:report,
     onLock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; if (screen.isLocked()) screen.invalidate(); screen.show(); },
     onRelock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; screen.invalidate(); },

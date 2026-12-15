@@ -50,6 +50,7 @@ function createApplicationIdleController({powerMonitor, startInput, onLock, onRe
     },
     update(minutes) { if (!active) throw new Error('Application idle controller not started'); controller.update(minutes); },
     check() { if (active) controller.check(); },
+    lock(reason) { return active && controller.lock(reason); },
     // Must only be called after the caller has verified the password.
     unlock() {
       if (!active || !controller.isLocked()) return false;
