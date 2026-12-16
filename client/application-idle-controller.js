@@ -11,6 +11,7 @@ function createApplicationIdleController({powerMonitor, startInput, onLock, onRe
   const tracker = createApplicationIdleTracker({
     now,
     beforeActivity: () => { if (active) controller.check(); },
+    onActivityFailure: () => { if (active) controller.check(); },
     startInput: callbacks => {
       const current = generation;
       return startInput({

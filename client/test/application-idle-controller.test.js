@@ -47,3 +47,16 @@ test('relock callback failure is reported and cannot make a failed source unlock
  const a=fixture({onRelock:()=>{throw Error('relock failed');}});a.controller.start(15);a.power.emit('lock-screen');a.source().unavailable(Error('lost'));
  assert.match(a.errors[0].message,/relock failed/);assert.equal(a.controller.isLocked(),true);assert.throws(()=>a.controller.unlock(),/lost/);a.controller.stop();
 });
+
+test('failure recording input locks immediately without waiting for the next timer tick',()=>{
+ let source,reads=0;const reasons=[];
+ const controller=createApplicationIdleController({
+  powerMonitor:new EventEmitter(), startInput:callbacks=>{source=callbacks;return()=>{};},
+  // Startup and pre-activity check succeed; recording the event fails.
+  now:()=>++reads === 4 ? NaN : 0,
+  onLock:reason=>reasons.push(reason),setIntervalFn:()=>1,clearIntervalFn:()=>{},
+ });
+ controller.start(15);source.note();
+ assert.deepEqual(reasons,['idle-unavailable']);assert.equal(controller.isLocked(),true);
+ assert.throws(()=>controller.unlock(),/часы/);controller.stop();
+});
