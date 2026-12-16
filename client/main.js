@@ -549,9 +549,9 @@ ipcMain.handle('rdp-selected-files-choose', event => runInteractiveClient(event,
 ipcMain.handle('rdp-selected-files-read', (event,id,offset,size) => { requireClientWindow(event); return selectedFileSource.read(id,offset,size); });
 ipcMain.handle('rdp-selected-files-reset', event => { requireClientWindow(event); selectedFileSource.reset(); });
 ipcMain.handle('rdp-file-begin', (event, name) => {
-  requireClientWindow(event);
+  const current = captureInteractiveClient(event);
   const safeName = String(name || 'file').split(/[\\/]/).pop().replace(/[\x00-\x1f<>:"|?*]/g, '_') || 'file';
-  return fileWriter.begin(safeName);
+  return fileWriter.begin(safeName, current);
 });
 ipcMain.handle('rdp-file-write', (event, id, chunk) => { requireClientWindow(event); return fileWriter.write(id, chunk); });
 ipcMain.handle('rdp-file-finish', (event, id) => { requireClientWindow(event); return fileWriter.finish(id); });

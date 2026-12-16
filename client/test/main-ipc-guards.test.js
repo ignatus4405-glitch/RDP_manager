@@ -17,7 +17,7 @@ async function harness(manager=false, credentialGet=()=>null, options={}) {
     './lock-recovery-service':{createLockRecoveryService:()=>{recoveryCalls.push('create');return {recoveryGuard:{isArmed:()=>true,bindIdentity:()=>true},arm:()=>{recoveryCalls.push('arm');return {armed:true,restoreAllowed:true};},close:()=>{recoveryCalls.push('close');return true;}};}},
     './lock-coordinator':{createLockCoordinator:()=>{recoveryCalls.push('coordinator');return {isLocked:()=>false,isActive:()=>false,noteSecurityEvent:()=>true,securityRevision:()=>0};}},
     './web-app-view':{createWebAppView:(_get,_electron,_dialogs,config)=>{webChooserOptions.push(config);return {};}}, './web-file-chooser-prototype':{createWebFileChooserPrototype:()=>{}}, './local-credentials':{createLocalCredentials:generic}, './remembered-session-store':{createRememberedSessionStore:()=>({get:credentialGet,put:()=>true,remove:()=>true,removeIfSession:()=>true})},
-    './rdp-file-writer':{createRdpFileWriter:generic}, './clipboard-file-source':{createClipboardFileSource:generic},
+    './rdp-file-writer':{createRdpFileWriter:()=>options.fileWriter || {}}, './clipboard-file-source':{createClipboardFileSource:generic},
     './selected-file-source':{createSelectedFileSource:()=>({choose:async()=>[{id:'test-cap',name:'fixture',size:3}],read:async(id,offset,size)=>{if(id!=='test-cap')throw Error('invalid capability');return Buffer.from('abc').subarray(offset,offset+size);},reset:()=>{}})},
     './rdp-clipboard-receiver':{createClipboardReceiver:generic}, './clipboard-rich':{createRichClipboard:generic},
     './windows-virtual-clipboard':{createWindowsVirtualClipboard:generic}, './windows-layout-hook':{createWindowsLayoutHook:generic},
@@ -177,4 +177,12 @@ test('SFTP save IPC supplies a main-process authorization invalidated by lock or
  assert.deepEqual(leases.map(fn=>fn()),[true,true,true,true,true,true]);locked=true;assert.deepEqual(leases.map(fn=>fn()),[false,false,false,false,false,false]);
  locked=false;revision++;assert.deepEqual(leases.map(fn=>fn()),[false,false,false,false,false,false]);
  a.handlers.get('ssh-editor-save')(event,'id','token','text');assert.equal(leases[6](),true);a.setCoordinator({isLocked:()=>false,securityRevision:()=>revision});assert.equal(leases[6](),false);
+});
+
+
+test('RDP save begins only while interactive and captures a lock revision',async()=>{
+ let permission;const a=await harness(false,()=>null,{fileWriter:{begin:(_name,allowed)=>{permission=allowed;return 'handle';}}});let locked=false,revision=1;
+ a.setCoordinator({isLocked:()=>locked,securityRevision:()=>revision});const event={sender:a.window.webContents,senderFrame:a.window.webContents.mainFrame};
+ assert.equal(a.handlers.get('rdp-file-begin')(event,'name'),'handle');assert.equal(permission(),true);locked=true;assert.equal(permission(),false);
+ await assert.rejects(async()=>a.handlers.get('rdp-file-begin')(event,'name'),/заблокировано/);locked=false;revision++;assert.equal(permission(),false);
 });
