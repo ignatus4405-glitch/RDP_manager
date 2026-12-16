@@ -33,7 +33,7 @@ async function run(){
   let gotMain;const mainReady=new Promise(resolve=>{gotMain=resolve;});
   app.on('browser-window-created',(_event,window)=>{if(!main){main=window;window.webContents.once('did-finish-load',()=>gotMain());}});
   // Observe only the disposable dialog helper. The app and its IPC remain real.
-  childProcess.spawn=(exe,args,options)=>{const process=spawn(exe,args,options);if(Array.isArray(args) && args.some(arg=>typeof arg==='string' && arg.endsWith('dialog-worker.js')))pickerChild=process;if(exe===process.env.RDP_IDLE_HOOK_FIXTURE){idleChild=process;process.stdout.on('data',data=>{idleOutput+=data.toString();});}return process;};
+  childProcess.spawn=(exe,args,options)=>{const proc=spawn(exe,args,options);if(Array.isArray(args) && args.some(arg=>typeof arg==='string' && arg.endsWith('dialog-worker.js')))pickerChild=proc;if(exe===process.env.RDP_IDLE_HOOK_FIXTURE){idleChild=proc;proc.stdout.on('data',data=>{idleOutput+=data.toString();});}return proc;};
   require('../../main');await mainReady;
   const evalInMain=code=>main.webContents.executeJavaScript(code);
   await evalInMain(`document.getElementById('serverUrl').value=${JSON.stringify(base)};document.getElementById('loginUsername').value='admin';document.getElementById('loginPassword').value=${JSON.stringify(managerPassword)};document.getElementById('btnLogin').click();`);
