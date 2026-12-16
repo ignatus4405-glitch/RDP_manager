@@ -243,6 +243,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $env:RDP_IDLE_HOOK_FIXTURE = Join-Path $env:RUNNER_TEMP 'app-idle-hook-fixture.exe'
           $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
           $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
           $env:RDP_CLIPBOARD_LOCAL_EXPLORER_TEST = '1'

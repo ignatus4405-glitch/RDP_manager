@@ -23,6 +23,7 @@ const { registerLockIpc } = require('./lock-ipc');
 const { registerRecoveryIpc } = require('./lock-recovery-ipc');
 const { createLockRecoveryService } = require('./lock-recovery-service');
 const { createLockCoordinator } = require('./lock-coordinator');
+const { createWindowsApplicationIdleFactory } = require('./windows-application-idle-factory');
 const { createLockedSessionExit } = require('./locked-session-exit');
 const { createRdpFileWriter } = require('./rdp-file-writer');
 const { createClipboardFileSource } = require('./clipboard-file-source');
@@ -648,7 +649,16 @@ app.whenReady().then(() => {
             return true;
           },
         });
+        // Explicit source-mode experiment only; never opt packaged clients in.
+        // Failure to start this source must prevent activation; it is not yet
+        // a trusted production input boundary.
+        const applicationIdleTest = process.platform === 'win32' && process.env.RDP_MANAGER_TEST_APPLICATION_IDLE === '1';
+        const timerFactory = applicationIdleTest ? createWindowsApplicationIdleFactory({
+          getMainWindow:() => mainWindow,
+          executable:process.env.RDP_MANAGER_TEST_IDLE_HELPER || path.join(__dirname, 'build', 'app-idle-hook.exe'),
+        }) : undefined;
         lockCoordinator = createLockCoordinator({
+          ...(timerFactory ? {timerFactory} : {}),
           fetch:(...args) => net.fetch(...args), powerMonitor, BrowserWindow,
           getMainWindow:() => mainWindow, webAppView, dialogGuard:nativeDialogs,
           recoveryGuard:{isArmed:() => lockRecoveryService.recoveryGuard.isArmed(), bindIdentity:identity => lockRecoveryService.recoveryGuard.bindIdentity(identity)},

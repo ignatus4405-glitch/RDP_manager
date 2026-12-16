@@ -8,15 +8,17 @@ const childProcess=require('node:child_process'),{spawn}=childProcess,{promisify
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-real-lock-'));
 const profile=path.join(dir,'profile');fs.mkdirSync(profile,{recursive:true});app.setPath('userData',profile);app.setPath('sessionData',profile);
 process.env.RDP_MANAGER_TEST_IDLE_LOCK='1';
+process.env.RDP_MANAGER_TEST_APPLICATION_IDLE='1';
+process.env.RDP_MANAGER_TEST_IDLE_HELPER=process.env.RDP_IDLE_HOOK_FIXTURE;
 const managerPassword='Fixture-Manager-Password-9876!',initialPassword='Fixture-Initial-Password-1234!';
 const deadline=setTimeout(()=>{console.error('Real RDP lock smoke timed out');void finish(1);},240000);
-let child,main,base,pickerChild,serverOutput='',remoteWork,remoteTask;
+let child,main,base,pickerChild,idleChild,idleOutput='',serverOutput='',remoteWork,remoteTask;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label,timeout=20000){const until=Date.now()+timeout;let result;while(Date.now()<until){result=await fn();if(result)return result;await delay(100);}throw new Error('Timed out: '+label);}
 async function port(){return new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});}
 async function post(route,body,token){const response=await fetch(base+route,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});if(!response.ok)throw Error(`Fixture API ${route}: ${response.status}`);return response.json();}
 async function run(){
-  assert.equal(process.platform,'win32');assert.equal(process.env.RDP_S06_WINDOWS_TEST,'1');assert.ok(process.env.RDP_S06_USERNAME && process.env.RDP_S06_PASSWORD);
+  assert.equal(process.platform,'win32');assert.equal(process.env.RDP_S06_WINDOWS_TEST,'1');assert.ok(process.env.RDP_S06_USERNAME && process.env.RDP_S06_PASSWORD);assert.ok(fs.existsSync(process.env.RDP_IDLE_HOOK_FIXTURE || ''));
   const p=await port();base=`http://127.0.0.1:${p}`;
   const env={...process.env,RDP_MANAGER_ADMIN_PASSWORD:initialPassword,RDP_MANAGER_SECRET:'isolated-rdp-lock-secret',RDP_MANAGER_PORT:String(p),RDP_MANAGER_HOST:'127.0.0.1',RDP_MANAGER_DATA:path.join(dir,'server'),RDP_MANAGER_LOG_DIR:path.join(dir,'logs')};
   delete env.ELECTRON_RUN_AS_NODE;
@@ -31,11 +33,12 @@ async function run(){
   let gotMain;const mainReady=new Promise(resolve=>{gotMain=resolve;});
   app.on('browser-window-created',(_event,window)=>{if(!main){main=window;window.webContents.once('did-finish-load',()=>gotMain());}});
   // Observe only the disposable dialog helper. The app and its IPC remain real.
-  childProcess.spawn=(exe,args,options)=>{const process=spawn(exe,args,options);if(Array.isArray(args) && args.some(arg=>typeof arg==='string' && arg.endsWith('dialog-worker.js')))pickerChild=process;return process;};
+  childProcess.spawn=(exe,args,options)=>{const process=spawn(exe,args,options);if(Array.isArray(args) && args.some(arg=>typeof arg==='string' && arg.endsWith('dialog-worker.js')))pickerChild=process;if(exe===process.env.RDP_IDLE_HOOK_FIXTURE){idleChild=process;process.stdout.on('data',data=>{idleOutput+=data.toString();});}return process;};
   require('../../main');await mainReady;
   const evalInMain=code=>main.webContents.executeJavaScript(code);
   await evalInMain(`document.getElementById('serverUrl').value=${JSON.stringify(base)};document.getElementById('loginUsername').value='admin';document.getElementById('loginPassword').value=${JSON.stringify(managerPassword)};document.getElementById('btnLogin').click();`);
   await waitFor(()=>evalInMain("!document.getElementById('appView').classList.contains('hidden')"),'manager login',30000);
+  await waitFor(()=>idleChild && idleOutput.includes('READY\n') && idleOutput.includes('ALIVE\n'),'native activity helper',10000);
   await evalInMain(`openEmbeddedRdp(${JSON.stringify(conn)});document.getElementById('rdpUsername').value=${JSON.stringify(process.env.RDP_S06_USERNAME)};document.getElementById('rdpPassword').value=${JSON.stringify(process.env.RDP_S06_PASSWORD)};document.getElementById('rdpConnectBtn').click();`);
   const result=await waitFor(()=>evalInMain(`(()=>{const d=document.querySelector('dialog.action-confirm-dialog[open]');if(d)return 'confirm';const s=document.getElementById('rdpStatus').dataset.kind;return s==='connected'?'connected':s==='error'?'error':null;})()`),'RDP certificate or connection',45000);
   if(result==='confirm')await evalInMain("document.querySelector('dialog.action-confirm-dialog[open] .btn-primary').click()");
@@ -100,11 +103,13 @@ async function run(){
   const remoteSession=fs.readFileSync(path.join(remoteWork,'ready'),'utf8');
   assert.equal(fs.readFileSync(path.join(remoteWork,'before-received'),'utf8'),remoteSession);
   assert.equal(fs.readFileSync(path.join(remoteWork,'after-received'),'utf8'),remoteSession);
-  await evalInMain('closeEmbeddedRdp()');
-  console.log('Real embedded Windows RDP delivered clipboard text before and after source-mode Electron lock; remote session and native picker verified');
+  idleChild.kill();
+  await waitFor(()=>!main.isVisible(),'helper failure hides main window',10000);
+  assert.equal(await evalInMain('rdpSession.session===window.__rdpLockSmokeSession'),true);
+  console.log('Real embedded Windows RDP survived simulated lock and helper failure in source mode; native picker and clipboard text checked; no physical input tested');
 }
 async function finish(code){
-  clearTimeout(deadline);childProcess.spawn=spawn;app.removeAllListeners('window-all-closed');try{if(main&&!main.isDestroyed())main.destroy();}catch{}
+  clearTimeout(deadline);childProcess.spawn=spawn;try{idleChild?.kill();}catch{}app.removeAllListeners('window-all-closed');try{if(main&&!main.isDestroyed())main.destroy();}catch{}
   for(const win of BrowserWindow.getAllWindows())try{win.destroy();}catch{}
   if(remoteTask){for(const args of [['/end','/tn',remoteTask],['/delete','/tn',remoteTask,'/f']])try{childProcess.spawnSync('schtasks.exe',args,{stdio:'ignore',windowsHide:true,timeout:10000});}catch{}}
   if(remoteWork)try{fs.rmSync(remoteWork,{recursive:true,force:true,maxRetries:8,retryDelay:250});}catch{}
