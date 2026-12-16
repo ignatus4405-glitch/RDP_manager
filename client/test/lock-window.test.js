@@ -148,3 +148,24 @@ test('a security event reentering the reveal transition rolls it back',async()=>
  let a,rollbacks=0;a=setup({commitReveal:()=>{a.manager.invalidate();return true;},rollbackReveal:()=>{rollbacks++;}});a.manager.show();
  assert.deepEqual(await a.manager.verify(a.event(),'password'),{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(a.calls.includes('main-show'),false);assert.equal(a.manager.isLocked(),true);assert.equal(rollbacks,1);
 });
+
+test('failed hide during reveal rollback is retried even with a live lock window',async()=>{
+ const a=setup();a.manager.show();
+ let hides=0;
+ a.main.hide=function(){if(++hides===1)throw Error('hide failed');this.visible=false;};
+ a.main.show=function(){this.visible=true;throw Error('show failed after visibility changed');};
+ assert.deepEqual(await a.manager.verify(a.event(),'password'),{ok:false,code:'offline'});
+ assert.equal(a.manager.isLocked(),true);assert.equal(a.main.visible,true);
+ assert.equal(a.scheduled.length,1);a.scheduled.shift()();
+ assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);
+});
+
+test('security event does not cancel the retry of a failed rollback barrier',async()=>{
+ const a=setup();a.manager.show();let hides=0;
+ a.main.hide=function(){if(++hides===1)throw Error('hide failed');this.visible=false;};
+ a.main.show=function(){this.visible=true;throw Error('show failed');};
+ await a.manager.verify(a.event(),'password');
+ assert.equal(a.scheduled.length,1);a.manager.invalidate();assert.equal(a.scheduled.length,2);
+ a.scheduled.shift()();assert.equal(a.main.visible,true);a.scheduled.shift()();
+ assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);
+});

@@ -21,7 +21,10 @@ function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassw
     schedule(() => {
       if (recoveryPending !== ticket) return;
       recoveryPending = null;
-      if (!locked || revision !== generation || (win && !win.isDestroyed())) return;
+      if (!locked || revision !== generation) return;
+      // A live lock window is insufficient if rollback failed to hide the
+      // parent or secure its view. Retry those barriers before focusing it.
+      if (win && !win.isDestroyed() && parentSecured && viewSecured) return;
       recoveryAttempts++;
       try { show(); } catch (error) { report(error); recover(); }
     });
@@ -113,6 +116,9 @@ function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassw
         try { webAppView.setLocked(true, 'idle-lock'); viewSecured = true; } catch {}
         try { rollbackReveal(); } catch (failure) { report(failure); }
         report(error);
+        // A rollback may itself fail after show() has made content visible.
+        // Retry protection even when the lock window is still alive.
+        if (!parentSecured || !viewSecured) { recoveryAttempts = 0; recover(); }
         return {ok:false, code:'offline'};
       }
       locked = false; viewSecured = false; parentSecured = false; lockedMain = null; generation++; allowClose = true;
@@ -148,7 +154,7 @@ function createLockWindow({BrowserWindow, getMainWindow, webAppView, verifyPassw
   function invalidate() {
     if (!locked) return false;
     generation++; recoveryPending = null;
-    if (!win || win.isDestroyed()) recover();
+    if (!win || win.isDestroyed() || !parentSecured || !viewSecured) recover();
     return true;
   }
   return {show, verify, exit, cancelExitConfirmation, invalidate, isLocked:() => locked, window:() => win};
