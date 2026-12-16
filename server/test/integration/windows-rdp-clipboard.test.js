@@ -63,7 +63,15 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     if (name==='request_file_contents' && value.flags===2) { contentRequests.push({position:value.position,size:value.size}); trace('request',{position:value.position,size:value.size}); }
     if (name==='files_available_callback') {
       const callback=value;
-      value=(files,clipDataId)=>{trace('remote-files',{count:files?.length ?? 0,clipDataId,files:Array.from(files||[]).map(f=>({name:f.name,path:f.path,isDirectory:f.isDirectory,fileSize:f.fileSize}))});return callback(files,clipDataId);};
+      value=(files,clipDataId)=>{trace('remote-files',{count:files?.length ?? 0,clipDataId,files:Array.from(files||[]).map(f=>({name:f.name,path:f.path,isDirectory:f.isDirectory,size:f.size,lastModified:f.lastModified}))});return callback(files,clipDataId);};
+    }
+    if (name==='locks_expired_callback') {
+      const callback=value;
+      value=ids=>{trace('locks-expired',{ids:Array.from(ids||[])});return callback(ids);};
+    }
+    if (name==='file_contents_response_callback') {
+      const callback=value;
+      value=response=>{trace('response',{streamId:response.streamId,isError:response.isError,length:response.data?.length});return callback(response);};
     }
     return new iron.Extension(name,value);
   }

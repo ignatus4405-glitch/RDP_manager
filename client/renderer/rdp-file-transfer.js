@@ -72,6 +72,26 @@
           status(remoteFiles.length ? `Удалённый буфер: ${remoteFiles.length} файл(ов). Нажмите «Получить файлы».` : 'В удалённом буфере нет файлов.');
         }
       }));
+      builder.extension(extension('locks_expired_callback', (ids) => {
+        if (sessionGeneration !== generation || !remoteFiles.length) return;
+        // IronRDP reports locks it has actually released. Never keep serving
+        // a cached range or an in-flight request for the expired lock.
+        const id = remoteFiles[0].clipDataId;
+        if (!Number.isInteger(id) || id < 0 || id > 0xffffffff || !ids ||
+            typeof ids.includes !== 'function' || !ids.includes(id)) return;
+        remoteRevision++;
+        remoteFiles = [];
+        if (pending) { clearTimeout(pending.timer); pending.reject(new Error('Срок удалённого буфера истёк.')); pending = null; }
+        onRemoteFiles(false);
+        if (virtualClipboard) {
+          const revision = remoteRevision;
+          clipboardQueue = clipboardQueue.catch(() => {}).then(async () => {
+            if (revision !== remoteRevision) return;
+            await virtualClipboard.clear();
+          }).catch(() => {});
+        }
+        status('Срок удалённого буфера истёк. Скопируйте файлы заново.');
+      }));
       builder.extension(extension('file_contents_request_callback', async (request) => {
         if (sessionGeneration !== generation) return;
         const session = getSession();
@@ -212,9 +232,15 @@
       if (!remoteFiles.length) throw new Error('Скопируйте файлы на удалённом компьютере.');
       if (remoteFiles.some((file) => file.isDirectory || file.path)) throw new Error('Получение папок пока не поддерживается. Скопируйте отдельные файлы.');
       if (pending) throw new Error('Передача файла уже выполняется.');
-      const myGeneration = generation;
+      const myGeneration = generation, myRevision = remoteRevision;
+      const check = () => {
+        if (generation !== myGeneration) throw new Error('Сессия RDP завершена.');
+        if (remoteRevision !== myRevision) throw new Error('Удалённый буфер изменился.');
+      };
       for (const file of remoteFiles.slice()) {
+        check();
         const sizeBytes = await request(file, 1, 0, 8);
+        check();
         if (sizeBytes.length !== 8) throw new Error('Некорректный размер файла.');
         const sizeBig = new DataView(sizeBytes.buffer, sizeBytes.byteOffset, 8).getBigUint64(0, true);
         if (sizeBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Размер файла превышает точность JavaScript.');
@@ -222,17 +248,20 @@
         const safeName = String(file.name || 'file').split(/[\\/]/).pop().replace(/[\x00-\x1f<>:"|?*]/g, '_') || 'file';
         const output = await openFile(safeName);
         try {
+          check();
           let position = 0;
           while (position < size) {
-            if (generation !== myGeneration) throw new Error('Сессия RDP завершена.');
+            check();
             const count = Math.min(CHUNK_SIZE, size - position);
             const chunk = await request(file, 2, position, count);
             if (!chunk.length || chunk.length > count) throw new Error('Неполный или некорректный ответ на запрос файла.');
+            check();
             await output.write(chunk);
+            check();
             position += chunk.length;
             status(`Получение файла ${safeName}: ${Math.round(position / size * 100)}%.`);
           }
-          if (generation !== myGeneration) throw new Error('Сессия RDP завершена.');
+          check();
           await output.close();
         } catch (error) {
           await output.abort().catch(() => {});
