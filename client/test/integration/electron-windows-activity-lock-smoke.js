@@ -21,7 +21,7 @@ async function run(){
  main=new BrowserWindow({show:true,width:400,height:300,webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true}});
  await main.loadURL('data:text/html,<p>fixture</p>');
  const raw=main.getNativeWindowHandle(),handle=(raw.length===8?raw.readBigUInt64LE():BigInt(raw.readUInt32LE())).toString();
- let output='',time=0,timer,installed=0,viewLocked=false;
+ let output='',time=0,timer,installed=0,viewLocked=false,delayProof=false,releaseProof;
  const input=createWindowsActivitySource({executable:process.env.RDP_IDLE_HOOK_FIXTURE,handle,spawnProcess:(...args)=>{
   child=spawn(...args);child.stdout.on('data',data=>{output+=data.toString();});return child;
  }});
@@ -29,7 +29,11 @@ async function run(){
  const fetch=async(url,options={})=>{
   if(url.endsWith('/api/me'))return ok({user,session_id:sid});
   if(url.endsWith('/lock-settings'))return ok({idle_minutes:15});
-  if(url.endsWith('/reauth'))return JSON.parse(options.body).password==='correct'?ok({user,session_id:sid,token:'renewed-fixture-token'}):{ok:false,status:401};
+  if(url.endsWith('/reauth')){
+   if(JSON.parse(options.body).password!=='correct')return {ok:false,status:401};
+   if(delayProof)await new Promise(resolve=>{releaseProof=resolve;});
+   return ok({user,session_id:sid,token:'renewed-fixture-token'});
+  }
   throw Error('Unexpected fixture route');
  };
  dir=fs.mkdtempSync(path.join(os.tmpdir(),'rdpm-activity-lock-'));
@@ -53,11 +57,19 @@ async function run(){
  // Renderer may close before its successful IPC response is delivered.
  void lock.webContents.executeJavaScript("window.lockWindow.verify('correct')").catch(()=>{});
  await waitFor(()=>!controller.isLocked() && main.isVisible(),'successful fixture authentication');assert.equal(viewLocked,false);assert.equal(installed,1);
- child.kill();await waitFor(()=>controller.isLocked() && !main.isVisible(),'helper termination locks');assert.equal(viewLocked,true);
- lock=await lockWindow();
+ // Lock a second time, then kill the real helper while a correct fixture
+ // password response is held back. The old proof must not install its token.
+ time=1800000;timer.check();assert.equal(controller.isLocked(),true);assert.equal(main.isVisible(),false);assert.equal(viewLocked,true);
+ lock=await lockWindow();delayProof=true;
+ const pending=lock.webContents.executeJavaScript("window.lockWindow.verify('correct')");
+ await waitFor(()=>typeof releaseProof==='function','pending fixture password proof');
+ const revision=controller.securityRevision();child.kill();
+ await waitFor(()=>controller.securityRevision()>revision,'helper termination invalidates pending proof');
+ delayProof=false;releaseProof();assert.deepEqual(await pending,{ok:false,code:'stale'});assert.equal(installed,1);
+ assert.equal(controller.isLocked(),true);assert.equal(main.isVisible(),false);assert.equal(viewLocked,true);
  const failed=await lock.webContents.executeJavaScript("window.lockWindow.verify('correct')");
  assert.deepEqual(failed,{ok:false,code:'offline'});assert.equal(controller.isLocked(),true);assert.equal(main.isVisible(),false);assert.equal(viewLocked,true);
- console.log('Native helper and experimental coordinator: simulated idle lock, fixture reauth and failed-source reveal denial; physical input not tested');
+ console.log('Native helper and experimental coordinator: simulated idle lock, fixture reauth, stale pending proof on helper failure; physical input not tested');
 }
 function finish(code){
  clearTimeout(timeout);try{controller?.stop();}catch{}try{child?.kill();}catch{}
