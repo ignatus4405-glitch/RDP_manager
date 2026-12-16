@@ -184,7 +184,8 @@ jobs:
           $envscript = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
           $test = Join-Path $env:RUNNER_TEMP 'app-idle-hook-filter-test.exe'
           $env:RDP_IDLE_HOOK_FIXTURE = Join-Path $env:RUNNER_TEMP 'app-idle-hook-fixture.exe'
-          $output = cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook-test.cpp /Fe:`"$test`" /link user32.lib && `"$test`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook.cpp /Fe:`"$env:RDP_IDLE_HOOK_FIXTURE`" /link user32.lib" 2>&1
+          $env:RDP_IDLE_INJECTION_FIXTURE = Join-Path $env:RUNNER_TEMP 'app-idle-injected-key-test.exe'
+          $output = cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook-test.cpp /Fe:`"$test`" /link user32.lib && `"$test`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook.cpp /Fe:`"$env:RDP_IDLE_HOOK_FIXTURE`" /link user32.lib && cl /nologo /EHsc /std:c++17 client\windows\app-idle-injected-key-test.cpp /Fe:`"$env:RDP_IDLE_INJECTION_FIXTURE`" /link user32.lib" 2>&1
           $code = $LASTEXITCODE
           $output | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) {
