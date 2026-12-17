@@ -48,3 +48,10 @@ test('messages at the deadline are accepted, but a clock regression in protocol 
  assert.equal(a.notes(),1);assert.equal(a.failures(),0);a.time(4999);a.child.stdout.emit('data',Buffer.from('ACTIVITY\n'));
  assert.equal(a.failures(),1);assert.equal(a.notes(),1);a.dispose();
 });
+
+test('readiness is confirmed only by READY and fails on termination or disposal',async()=>{
+ let a=setup();let result='pending';a.dispose.ready.then(v=>{result=v;});await Promise.resolve();assert.equal(result,'pending');
+ a.child.stdout.emit('data',Buffer.from('READY\n'));assert.equal(await a.dispose.ready,true);a.dispose();
+ a=setup();a.child.emit('exit',1);assert.equal(await a.dispose.ready,false);a.dispose();
+ a=setup();a.dispose();assert.equal(await a.dispose.ready,false);
+});

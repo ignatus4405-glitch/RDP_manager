@@ -92,6 +92,13 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
       if (state !== 'binding' || epoch !== version || minutes === null) return false;
       if (dialogGuard && dialogGuard.activeCount() !== 0) return false;
       dialogGuard?.unlock(); state = 'active'; timer.start(minutes);
+      // An asynchronous source must prove readiness before the renderer may
+      // display authenticated data. A failed/stale source never activates.
+      if (typeof timer.ready === 'function' && await timer.ready() !== true) {
+        if (state === 'active' && epoch === version && !timer.isLocked() && !screen.isLocked()) { timer.stop(); identity.clear(); state = 'inactive'; }
+        return false;
+      }
+      if (state !== 'active' || epoch !== version) return false;
       const reason = earlyLock || earlySecurityEvent; earlySecurityEvent = null;
       if (reason) timer.lock(reason);
       return true;

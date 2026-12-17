@@ -275,3 +275,17 @@ test('experimental timer unlocks after proof and rolls back if the view cannot b
  fail=false;assert.deepEqual(await a.coordinator.verify(a.event(),'right'),{ok:true});assert.equal(a.main.visible,true);assert.equal(a.coordinator.isLocked(),false);
  time=1799999;source.note();assert.equal(a.coordinator.isLocked(),false);time=2699999;source.note();assert.equal(a.coordinator.isLocked(),true);assert.equal(a.main.visible,false);
 });
+
+test('activation waits for source readiness and refuses failure or cancellation',async()=>{
+ const {createApplicationIdleController}=require('../application-idle-controller');
+ let resolve,callbacks,stops=0;
+ const timerFactory=options=>createApplicationIdleController({...options,startInput:source=>{
+  callbacks=source;const stop=()=>{stops++;};stop.ready=new Promise(r=>{resolve=r;});return stop;
+ }});
+ const a=setup({timerFactory});let settled=false;const start=a.coordinator.start('https://example.test','token').then(v=>{settled=true;return v;});
+ await new Promise(setImmediate);assert.equal(settled,false);resolve(true);assert.equal(await start,true);assert.equal(a.coordinator.stop(),true);
+ const b=setup({timerFactory});const failed=b.coordinator.start('https://example.test','token');await new Promise(setImmediate);
+ callbacks.unavailable(Error('lost'));resolve(false);assert.equal(await failed,false);assert.equal(b.coordinator.isLocked(),true);assert.equal(b.main.visible,false);
+ const c=setup({timerFactory});const cancelled=c.coordinator.start('https://example.test','token');await new Promise(setImmediate);
+ assert.equal(c.coordinator.stop(),true);resolve(true);assert.equal(await cancelled,false);assert.equal(c.coordinator.isActive(),false);assert.equal(stops,2);
+});

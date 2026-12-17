@@ -60,3 +60,12 @@ test('failure recording input locks immediately without waiting for the next tim
  assert.deepEqual(reasons,['idle-unavailable']);assert.equal(controller.isLocked(),true);
  assert.throws(()=>controller.unlock(),/часы/);controller.stop();
 });
+
+test('readiness waits for input startup and rejects a stopped or failed generation',async()=>{
+ let resolve,source;const controller=createApplicationIdleController({powerMonitor:new EventEmitter(),startInput:callbacks=>{
+  source=callbacks;const stop=()=>{};stop.ready=new Promise(r=>{resolve=r;});return stop;
+ },onLock:()=>{},setIntervalFn:()=>1,clearIntervalFn:()=>{}});
+ controller.start(15);let settled=false;const ready=controller.ready().then(value=>{settled=true;return value;});
+ await Promise.resolve();assert.equal(settled,false);resolve(true);assert.equal(await ready,true);
+ controller.stop();controller.start(15);const pending=controller.ready();source.unavailable(Error('lost'));resolve(true);assert.equal(await pending,false);controller.stop();
+});

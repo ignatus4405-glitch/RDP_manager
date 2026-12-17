@@ -49,6 +49,7 @@ function createApplicationIdleController({powerMonitor, startInput, onLock, onRe
       try { active = true; controller.start(minutes); }
       catch (error) { active = false; generation++; controller.stop(); tracker.stop(); throw error; }
     },
+    async ready() { return active && await tracker.ready() && active; },
     update(minutes) { if (!active) throw new Error('Application idle controller not started'); controller.update(minutes); },
     check() { if (active) controller.check(); },
     lock(reason) { return active && controller.lock(reason); },

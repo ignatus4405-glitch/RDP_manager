@@ -12,7 +12,7 @@ process.env.RDP_MANAGER_TEST_APPLICATION_IDLE='1';
 process.env.RDP_MANAGER_TEST_IDLE_HELPER=process.env.RDP_IDLE_HOOK_FIXTURE;
 const managerPassword='Fixture-Manager-Password-9876!',initialPassword='Fixture-Initial-Password-1234!';
 const deadline=setTimeout(()=>{console.error('Real RDP lock smoke timed out');void finish(1);},240000);
-let child,main,base,pickerChild,idleChild,idleOutput='',serverOutput='',remoteWork,remoteTask;
+let child,main,base,pickerChild,idleChild,idleOutput='',releaseIdle,serverOutput='',remoteWork,remoteTask;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label,timeout=20000){const until=Date.now()+timeout;let result;while(Date.now()<until){result=await fn();if(result)return result;await delay(100);}throw new Error('Timed out: '+label);}
 async function port(){return new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});}
@@ -32,13 +32,29 @@ async function run(){
   const conn=created.connection;assert.ok(conn?.id);
   let gotMain;const mainReady=new Promise(resolve=>{gotMain=resolve;});
   app.on('browser-window-created',(_event,window)=>{if(!main){main=window;window.webContents.once('did-finish-load',()=>gotMain());}});
-  // Observe only the disposable dialog helper. The app and its IPC remain real.
-  childProcess.spawn=(exe,args,options)=>{const proc=spawn(exe,args,options);if(Array.isArray(args) && args.some(arg=>typeof arg==='string' && arg.endsWith('dialog-worker.js')))pickerChild=proc;if(exe===process.env.RDP_IDLE_HOOK_FIXTURE){idleChild=proc;proc.stdout.on('data',data=>{idleOutput+=data.toString();});}return proc;};
+  // Hold the actual helper's READY briefly to verify the real login does not
+  // reveal authenticated content until the main process receives readiness.
+  childProcess.spawn=(exe,args,options)=>{
+    const proc=spawn(exe,args,options);
+    if(Array.isArray(args) && args.some(arg=>typeof arg==='string' && arg.endsWith('dialog-worker.js')))pickerChild=proc;
+    if(exe===process.env.RDP_IDLE_HOOK_FIXTURE){
+      idleChild=proc;let hold=true;const buffered=[],emit=proc.stdout.emit;
+      proc.stdout.emit=function(event,...values){
+        if(event==='data'){idleOutput+=values[0].toString();if(hold){buffered.push(values[0]);return true;}}
+        return emit.call(this,event,...values);
+      };
+      releaseIdle=()=>{hold=false;for(const data of buffered)emit.call(proc.stdout,'data',data);};
+    }
+    return proc;
+  };
   require('../../main');await mainReady;
   const evalInMain=code=>main.webContents.executeJavaScript(code);
   await evalInMain(`document.getElementById('serverUrl').value=${JSON.stringify(base)};document.getElementById('loginUsername').value='admin';document.getElementById('loginPassword').value=${JSON.stringify(managerPassword)};document.getElementById('btnLogin').click();`);
+  await waitFor(()=>idleChild && idleOutput.includes('READY\n'),'native helper READY',10000);
+  assert.equal(await evalInMain("document.getElementById('appView').classList.contains('hidden')"),true,'authenticated content must remain hidden until helper READY is delivered');
+  releaseIdle();
   await waitFor(()=>evalInMain("!document.getElementById('appView').classList.contains('hidden')"),'manager login',30000);
-  await waitFor(()=>idleChild && idleOutput.includes('READY\n') && idleOutput.includes('ALIVE\n'),'native activity helper',10000);
+  await waitFor(()=>idleOutput.includes('ALIVE\n'),'native activity heartbeat',10000);
   await evalInMain(`openEmbeddedRdp(${JSON.stringify(conn)});document.getElementById('rdpUsername').value=${JSON.stringify(process.env.RDP_S06_USERNAME)};document.getElementById('rdpPassword').value=${JSON.stringify(process.env.RDP_S06_PASSWORD)};document.getElementById('rdpConnectBtn').click();`);
   const result=await waitFor(()=>evalInMain(`(()=>{const d=document.querySelector('dialog.action-confirm-dialog[open]');if(d)return 'confirm';const s=document.getElementById('rdpStatus').dataset.kind;return s==='connected'?'connected':s==='error'?'error':null;})()`),'RDP certificate or connection',45000);
   if(result==='confirm')await evalInMain("document.querySelector('dialog.action-confirm-dialog[open] .btn-primary').click()");

@@ -56,11 +56,19 @@ function createApplicationIdleTracker({startInput, now = () => performance.now()
     try { lastActivity = clock(); } catch (error) { fail(error); throw failure; }
     state = 'active'; return true;
   }
+  async function ready() {
+    const current = generation, source = teardown;
+    if (state === 'stopped' || failure || !source) return false;
+    try {
+      if (source.ready && await source.ready !== true) return false;
+      return current === generation && state !== 'stopped' && !failure;
+    } catch { return false; }
+  }
   function stop() {
     if (state === 'stopped') return;
     ++generation; state = 'stopped'; const dispose = teardown; teardown = null;
     try { dispose?.(); } finally { lastTime = lastActivity = null; failure = null; }
   }
-  return {start, stop, idleSeconds, lock, unlock};
+  return {start, stop, idleSeconds, lock, unlock, ready};
 }
 module.exports = {createApplicationIdleTracker};

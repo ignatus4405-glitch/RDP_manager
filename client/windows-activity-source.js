@@ -8,6 +8,8 @@ function createWindowsActivitySource({executable, handle, spawnProcess = spawn, 
   return ({note, unavailable}) => {
     if (typeof note !== 'function' || typeof unavailable !== 'function') throw new TypeError('Invalid activity callbacks');
     let child, timer = null, stopped = false, failed = false, cleaned = false, ready = false, buffer = '', lastTime, lastHeartbeat;
+    let resolveReady;
+    const readiness = new Promise(resolve => { resolveReady = resolve; });
     function readClock() {
       const value = now();
       if (!Number.isFinite(value) || value < 0 || (lastTime !== undefined && value < lastTime)) throw new Error('Activity source clock unavailable');
@@ -21,7 +23,7 @@ function createWindowsActivitySource({executable, handle, spawnProcess = spawn, 
     }
     function fail() {
       if (stopped || failed) return;
-      failed = true; cleanup();
+      failed = true; resolveReady(false); cleanup();
       try { unavailable(new Error('Windows activity source unavailable')); } catch {}
     }
     try {
@@ -42,7 +44,7 @@ function createWindowsActivitySource({executable, handle, spawnProcess = spawn, 
             // deadline has already elapsed, even if the timer callback is late.
             const receivedAt = readClock();
             if (receivedAt - lastHeartbeat > timeoutMs) return fail();
-            if (line === 'READY' && !ready) { ready = true; lastHeartbeat = receivedAt; }
+            if (line === 'READY' && !ready) { ready = true; lastHeartbeat = receivedAt; resolveReady(true); }
             else if (line === 'ALIVE' && ready) lastHeartbeat = receivedAt;
             else if (line === 'ACTIVITY' && ready) note();
             else return fail();
@@ -52,7 +54,9 @@ function createWindowsActivitySource({executable, handle, spawnProcess = spawn, 
       timer = setIntervalFn(() => { try { if (readClock() - lastHeartbeat > timeoutMs) fail(); } catch { fail(); } }, intervalMs);
       timer?.unref?.();
     } catch (error) { stopped = true; cleanup(); throw error; }
-    return () => { if (stopped) return; stopped = true; cleanup(); };
+    const dispose = () => { if (stopped) return; stopped = true; resolveReady(false); cleanup(); };
+    dispose.ready = readiness;
+    return dispose;
   };
 }
 module.exports = {createWindowsActivitySource};
