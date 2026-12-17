@@ -3,8 +3,8 @@
 // The native helper supplies only READY/ALIVE/ACTIVITY, never input contents.
 const {spawn} = require('node:child_process');
 const {performance} = require('node:perf_hooks');
-function createWindowsActivitySource({executable, handle, spawnProcess = spawn, now = () => performance.now(), intervalMs = 1000, timeoutMs = 5000, setIntervalFn = setInterval, clearIntervalFn = clearInterval} = {}) {
-  if (typeof executable !== 'string' || !executable || typeof handle !== 'string' || !/^[1-9][0-9]{0,19}$/.test(handle) || typeof spawnProcess !== 'function' || typeof now !== 'function' || !Number.isSafeInteger(intervalMs) || intervalMs < 100 || !Number.isSafeInteger(timeoutMs) || timeoutMs < intervalMs * 2) throw new TypeError('Invalid activity source dependencies');
+function createWindowsActivitySource({executable, handle, ownerPid = process.pid, spawnProcess = spawn, now = () => performance.now(), intervalMs = 1000, timeoutMs = 5000, setIntervalFn = setInterval, clearIntervalFn = clearInterval} = {}) {
+  if (typeof executable !== 'string' || !executable || typeof handle !== 'string' || !/^[1-9][0-9]{0,19}$/.test(handle) || (!Number.isSafeInteger(ownerPid) || ownerPid < 1 || ownerPid > 0xffffffff) || typeof spawnProcess !== 'function' || typeof now !== 'function' || !Number.isSafeInteger(intervalMs) || intervalMs < 100 || !Number.isSafeInteger(timeoutMs) || timeoutMs < intervalMs * 2) throw new TypeError('Invalid activity source dependencies');
   return ({note, unavailable}) => {
     if (typeof note !== 'function' || typeof unavailable !== 'function') throw new TypeError('Invalid activity callbacks');
     let child, timer = null, stopped = false, failed = false, cleaned = false, ready = false, buffer = '', lastTime, lastHeartbeat;
@@ -29,7 +29,7 @@ function createWindowsActivitySource({executable, handle, spawnProcess = spawn, 
     try {
       lastHeartbeat = readClock();
       const env = {...process.env}; delete env.ELECTRON_RUN_AS_NODE;
-      child = spawnProcess(executable, [handle], {windowsHide:true, stdio:['pipe','pipe','ignore'], env});
+      child = spawnProcess(executable, [handle, String(ownerPid)], {windowsHide:true, stdio:['pipe','pipe','ignore'], env});
       if (!child || !child.stdout || !child.stdin || typeof child.on !== 'function') throw new Error('Invalid helper process');
       child.on('error', fail); child.on('exit', fail); child.stdout.on('error', fail); child.stdout.on('end', fail); child.stdin.on?.('error', fail);
       child.stdout.on('data', chunk => {

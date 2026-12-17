@@ -7,7 +7,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
 const {spawn}=require('node:child_process');
 const {createApplicationIdleController}=require('../../application-idle-controller');
 const {createWindowsActivitySource}=require('../../windows-activity-source');
-let win,child,controller;const timeout=setTimeout(()=>{console.error('Activity helper smoke timed out');app.exit(1);},20000);
+let win,child,controller,other,disposeOther;const timeout=setTimeout(()=>{console.error('Activity helper smoke timed out');app.exit(1);},30000);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,label){const until=Date.now()+10000;while(Date.now()<until){if(fn())return;await delay(50);}throw Error('Timed out: '+label);}
 async function run(){
@@ -39,6 +39,20 @@ async function run(){
  child.kill();await waitFor(()=>controller.isLocked(),'native hook failure detection');
  assert.deepEqual(reasons,['idle','idle-unavailable']);assert.equal(win.isVisible(),false);
  assert.throws(()=>controller.unlock(),/unavailable/);
+ controller.stop();controller=null;
+ // The helper must not attach to a window owned by a different process.
+ const wrongPid=process.pid===0xffffffff ? process.pid-1 : process.pid+1;
+ const wrong=spawn(process.env.RDP_IDLE_HOOK_FIXTURE,[handle,String(wrongPid)],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+ const wrongExit=await new Promise((resolve,reject)=>{wrong.once('error',reject);wrong.once('close',resolve);});
+ assert.notEqual(wrongExit,0,'helper accepted a window owned by a different PID');
+ // Destruction of the actual Electron HWND must terminate the helper and
+ // invalidate its source, not leave a live heartbeat for a recycled handle.
+ other=new BrowserWindow({show:false,webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true}});
+ const otherRaw=other.getNativeWindowHandle(),otherHandle=(otherRaw.length===8?otherRaw.readBigUInt64LE():BigInt(otherRaw.readUInt32LE())).toString();
+ let unavailable=false;
+ disposeOther=createWindowsActivitySource({executable:process.env.RDP_IDLE_HOOK_FIXTURE,handle:otherHandle})({note:()=>{},unavailable:()=>{unavailable=true;}});
+ assert.equal(await disposeOther.ready,true);other.destroy();other=null;
+ await waitFor(()=>unavailable,'destroyed manager window invalidates source');disposeOther();disposeOther=null;
  console.log('Real Windows helper and experimental idle composition: heartbeat, simulated deadline and process failure, injected key rejected; no physical input or password proof tested');
 }
-run().then(()=>{clearTimeout(timeout);controller?.stop();win?.destroy();app.exit(0);},error=>{console.error(error);clearTimeout(timeout);try{controller?.stop();}catch{}try{win?.destroy();}catch{}app.exit(1);});
+run().then(()=>{clearTimeout(timeout);controller?.stop();disposeOther?.();other?.destroy();win?.destroy();app.exit(0);},error=>{console.error(error);clearTimeout(timeout);try{controller?.stop();disposeOther?.();other?.destroy();}catch{}try{win?.destroy();}catch{}app.exit(1);});

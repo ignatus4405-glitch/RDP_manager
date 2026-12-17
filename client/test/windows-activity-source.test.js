@@ -55,3 +55,10 @@ test('readiness is confirmed only by READY and fails on termination or disposal'
  a=setup();a.child.emit('exit',1);assert.equal(await a.dispose.ready,false);a.dispose();
  a=setup();a.dispose();assert.equal(await a.dispose.ready,false);
 });
+
+test('native helper receives the manager owner PID and rejects invalid PIDs',()=>{
+ let args;const child=new EventEmitter();child.stdout=new EventEmitter();child.stdin={end(){}};child.kill=()=>{};
+ const start=createWindowsActivitySource({executable:'fixture',handle:'42',ownerPid:123,spawnProcess:(...values)=>{args=values;return child;},setIntervalFn:()=>1,clearIntervalFn:()=>{}});
+ const stop=start({note:()=>{},unavailable:()=>{}});assert.deepEqual(args[1],['42','123']);stop();
+ for(const ownerPid of [0,-1,1.5,0x100000000,'123'])assert.throws(()=>createWindowsActivitySource({executable:'fixture',handle:'42',ownerPid}));
+});

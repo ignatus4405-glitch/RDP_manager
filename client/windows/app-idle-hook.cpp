@@ -12,19 +12,25 @@
 
 static HWND target = nullptr;
 static HHOOK keyHook = nullptr, mouseHook = nullptr;
-static DWORD mainThread = 0;
+static DWORD mainThread = 0, targetProcess = 0;
 static std::atomic<bool> alive{true}, pendingActivity{false}, pendingHeartbeat{false};
 static std::mutex guard;
 static std::condition_variable wake;
+// A window handle can be recycled after destruction. Never attribute input
+// from a different owning process to the original manager window.
+static bool targetOwned() {
+  DWORD owner = 0;
+  return IsWindow(target) && GetWindowThreadProcessId(target, &owner) != 0 && owner == targetProcess;
+}
 static void notifyActivity() { pendingActivity = true; wake.notify_one(); }
 static LRESULT CALLBACK keyboard(int code, WPARAM message, LPARAM info) {
   const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(info);
-  if (code == HC_ACTION && key && idleKeyAccepted(code, message, key->flags, GetForegroundWindow() == target)) notifyActivity();
+  if (code == HC_ACTION && key && idleKeyAccepted(code, message, key->flags, GetForegroundWindow() == target && targetOwned())) notifyActivity();
   return CallNextHookEx(keyHook, code, message, info);
 }
 static LRESULT CALLBACK mouse(int code, WPARAM message, LPARAM info) {
   const auto* input = reinterpret_cast<const MSLLHOOKSTRUCT*>(info);
-  if (code == HC_ACTION && input && GetForegroundWindow() == target) {
+  if (code == HC_ACTION && input && GetForegroundWindow() == target && targetOwned()) {
     const HWND hovered = WindowFromPoint(input->pt);
     if (idleMouseAccepted(code, message, input->flags, true, hovered && GetAncestor(hovered, GA_ROOT) == target)) notifyActivity();
   }
@@ -34,11 +40,14 @@ static bool writeLine(const char* value, DWORD length) {
   DWORD written = 0; return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), value, length, &written, nullptr) && written == length;
 }
 int main(int argc, char** argv) {
-  if (argc != 2) return 2;
+  if (argc != 3) return 2;
   char* end = nullptr; const auto raw = _strtoui64(argv[1], &end, 10);
   if (!raw || !end || *end) return 2;
+  char* pidEnd = nullptr; const auto pid = _strtoui64(argv[2], &pidEnd, 10);
+  if (!pid || pid > 0xffffffffULL || !pidEnd || *pidEnd) return 2;
+  targetProcess = static_cast<DWORD>(pid);
   target = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw));
-  if (!IsWindow(target)) return 2;
+  if (!targetOwned()) return 2;
   mainThread = GetCurrentThreadId();
   MSG message; PeekMessage(&message, nullptr, 0, 0, PM_NOREMOVE);
   keyHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard, GetModuleHandleW(nullptr), 0);
@@ -67,7 +76,7 @@ int main(int argc, char** argv) {
   reader.detach();
   while (alive && GetMessage(&message, nullptr, 0, 0) > 0) {
     if (message.message == WM_TIMER && message.wParam == timerId) {
-      if (!IsWindow(target)) break;
+      if (!targetOwned()) break;
       pendingHeartbeat = true; wake.notify_one();
     } else { TranslateMessage(&message); DispatchMessage(&message); }
   }
