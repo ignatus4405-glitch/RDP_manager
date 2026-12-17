@@ -64,7 +64,7 @@ const lockSettingsUI = window.createLockSettingsUI?.({
 });
 
 const sessionReauth = window.createSessionReauth({
-  document, fetch:(...args) => fetch(...args),
+  document, lockInteraction:window.rdpManager?.lockInteraction, fetch:(...args) => fetch(...args),
   identity: () => ({
     token:state.token, server:state.serverUrl, epoch:managedSession.epoch(), sessionId:managedSession.sessionId(),
     username:state.user?.username || sessionStorage.getItem('rdp_session_username'),
@@ -152,6 +152,21 @@ function toast(message, isError = false) {
 async function api(path, opts = {}) {
   if (managedSession.isClosing()) throw new Error('Выполняется выход из системы');
   const server = state.serverUrl, epoch = managedSession.epoch();
+  // Never replay a mutation approved before a lock after that security
+  // transition. A request already delivered to the server cannot be undone.
+  const method = String(opts.method || 'GET').toUpperCase();
+  const lockBridge = typeof window !== 'undefined' ? window.rdpManager?.lockInteraction : null;
+  const guarded = !!lockBridge && !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  let lockRevision = null;
+  async function checkLockRevision(initial = false) {
+    if (!guarded) return;
+    let current;
+    try { current = await lockBridge.revision(); } catch { throw new Error('Не удалось проверить состояние блокировки.'); }
+    if (!Number.isSafeInteger(current) || (!initial && current !== lockRevision)) throw new Error('Состояние блокировки изменилось. Повторите действие.');
+    if (initial) lockRevision = current;
+    if (managedSession.epoch() !== epoch || state.serverUrl !== server || managedSession.isClosing()) throw new Error('Сеанс изменился');
+  }
+  if (guarded) await checkLockRevision(true);
   async function send(token) {
     return fetch(server + '/api' + path, {
       method: opts.method || 'GET',
@@ -165,11 +180,14 @@ async function api(path, opts = {}) {
   let res = await send(firstToken);
   if (managedSession.epoch() !== epoch) throw new Error('Сеанс изменился');
   if (res.status === 401 && firstToken && (path !== '/change-password' || managedSession.sessionId()) && state.serverUrl === server && !managedSession.isClosing()) {
+    await checkLockRevision();
     let renewed = await managedSession.refresh(firstToken);
     if (!renewed && managedSession.sessionId() && managedSession.epoch() === epoch && !managedSession.isClosing()) {
+      await checkLockRevision();
       renewed = await sessionReauth.open(firstToken);
     }
     if (renewed) {
+      await checkLockRevision();
       if (state.serverUrl !== server || managedSession.epoch() !== epoch || managedSession.isClosing()) throw new Error('Сеанс изменился');
       res = await send(state.token);
     }
@@ -798,7 +816,7 @@ let rdpClipboardTimer = null;
 let rdpClipboardSyncing = false;
 let rdpClipboardForcePending = false;
 let rdpClipboardGeneration = 0;
-const rdpClipboardState = { ignoreLocal: null, lastPushed: null, suspendedText: null, localFiles: false, receiving: false, lastRich: null, ignoreRich: null, writingRemote: false };
+const rdpClipboardState = { ignoreLocal: null, lastPushed: null, suspendedText: null, localFiles: false, receiving: false, lastRich: null, ignoreRich: null, writingRemote: 0 };
 let rdpFileTransfer = null;
 const rdpVirtualOffers = new Map();
 window.rdpManager?.fileTransfer?.onVirtualRead(async (request) => {
@@ -947,7 +965,7 @@ function stopRdpClipboardSync() {
   rdpClipboardState.receiving = false;
   rdpClipboardState.lastRich = null;
   rdpClipboardState.ignoreRich = null;
-  rdpClipboardState.writingRemote = false;
+  rdpClipboardState.writingRemote = 0;
   window.rdpManager?.fileTransfer?.resetClipboardFiles().catch(() => {});
 }
 
@@ -961,11 +979,16 @@ function setupRdpClipboard(builder, isCurrent = () => true) {
         .filter((item) => ['text/plain', 'text/html', 'image/png'].includes(item.type));
       if (!entries.length) return;
       if (window.rdpManager?.fileTransfer?.writeRich) {
-        rdpClipboardState.writingRemote = true;
+        // Multiple remote updates may overlap. A completed older write must
+        // not resume local polling while another write is still in flight.
+        const generation = rdpClipboardGeneration;
+        rdpClipboardState.writingRemote++;
         try {
           const signature = await window.rdpManager.fileTransfer.writeRich(entries);
-          if (isCurrent()) rdpClipboardState.ignoreRich = signature;
-        } finally { if (isCurrent()) rdpClipboardState.writingRemote = false; }
+          if (isCurrent() && generation === rdpClipboardGeneration) rdpClipboardState.ignoreRich = signature;
+        } finally {
+          if (isCurrent() && generation === rdpClipboardGeneration) rdpClipboardState.writingRemote--;
+        }
       } else {
         const text = entries.find((item) => item.type === 'text/plain')?.value;
         if (typeof text === 'string') {

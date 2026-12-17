@@ -61,7 +61,12 @@ function createIsolatedDialog({executable = process.execPath, spawnProcess = spa
         });
         // 'close' follows process exit and drained IPC; 'exit' alone may
         // precede delivery of the final result message.
-        child.once('close', () => finish());
+        child.once('close', (code, signal) => {
+          // A result sent before a crash or forced termination is not a
+          // completed dialog. Only an orderly worker exit can grant consent.
+          if (code !== 0 || signal) failure ||= new Error('Процесс диалога завершился с ошибкой.');
+          finish();
+        });
         child.send({type:'dialog', method, options}, error => { if (error) { failure = error; cancel(); } });
       } catch (error) { failure = error; if (child) cancel(); else finish(); }
     });

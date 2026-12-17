@@ -31,7 +31,8 @@ function createSftpProperties({ getState, isCurrent }) {
       return { token, ...data };
     } finally { state.busy = false; }
   }
-  async function save(id, token, changes) {
+  async function save(id, token, changes, authorized = () => true) {
+    if (typeof authorized !== 'function') throw new TypeError('Invalid authorization');
     const state = getState(id), active = entry;
     if (!active || active.token !== token || active.state !== state) throw new Error('Окно свойств устарело. Откройте его заново.');
     if (active.side !== 'remote' || !['file', 'directory'].includes(active.data.type)) throw new Error('Изменение доступно только для обычных файлов и каталогов на сервере.');
@@ -48,7 +49,10 @@ function createSftpProperties({ getState, isCurrent }) {
       const latest = await stat(state, 'remote', active.filename);
       if (!isCurrent(state) || entry !== active) throw new Error('Окно свойств закрыто.');
       if (JSON.stringify(latest) !== JSON.stringify(original)) throw new Error('Объект изменился. Обновите свойства и повторите операцию.');
-      if (Object.keys(attrs).length) await call(state.sftp, 'setstat', active.filename, attrs);
+      if (Object.keys(attrs).length) {
+        if (authorized() !== true) throw new Error('Состояние блокировки изменилось; свойства не изменены.');
+        await call(state.sftp, 'setstat', active.filename, attrs);
+      }
       if (!isCurrent(state)) throw new Error('SFTP-сеанс закрыт; проверьте свойства на сервере.');
       reset(); return { ok: true };
     } finally { state.busy = false; }

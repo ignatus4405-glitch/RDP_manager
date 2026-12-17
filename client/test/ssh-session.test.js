@@ -43,3 +43,26 @@ test('SSH rejects invalid argument types before opening or replacing a session',
   assert.throws(() => ssh.open([]), /Некорректные параметры SSH/);
   assert.equal(clients,0);
 });
+
+test('SFTP chooser preflight honors lock changes without interrupting an already started batch',async t=>{
+ const {EventEmitter}=require('node:events'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'sftp-preflight-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const first=path.join(root,'first.txt'),second=path.join(root,'second.txt');await fs.writeFile(first,'first');await fs.writeFile(second,'second');
+ let authorized=true,finishChoice,finishClipboard,puts=0,gets=0,notifyReady;
+ const ready=new Promise(resolve=>{notifyReady=resolve;});
+ const sftp={stat(_path,cb){cb({code:2});},lstat(_path,cb){cb({code:2});},
+  fastPut(_from,_to,_options,cb){puts++;authorized=false;cb();},fastGet(_from,_to,_options,cb){gets++;cb();}};
+ class Client extends EventEmitter{connect(){setImmediate(()=>this.emit('ready'));}sftp(cb){cb(null,sftp);}end(){}}
+ const ssh=createSshSession({makeClient:()=>new Client(),verifyHost:async()=>true,emit:event=>{if(event.type==='ready')notifyReady();},
+  chooseUpload:()=>new Promise(resolve=>{finishChoice=resolve;}),chooseDownload:()=>new Promise(resolve=>{finishChoice=resolve;}),
+  readClipboardFiles:()=>new Promise(resolve=>{finishClipboard=resolve;})});
+ t.after(()=>ssh.close());const {id}=ssh.open({host:'localhost',port:22,username:'user',password:'secret',mode:'sftp'});await ready;
+ let pending=ssh.transfer(id,'/','upload',()=>authorized);authorized=false;finishChoice(first);
+ await assert.rejects(pending,/блокировки изменилось/);assert.equal(puts,0);
+ authorized=true;pending=ssh.transfer(id,'/file','download',()=>authorized);authorized=false;finishChoice(path.join(root,'target'));
+ await assert.rejects(pending,/блокировки изменилось/);assert.equal(gets,0);
+ authorized=true;pending=ssh.pasteFiles(id,'/',()=>authorized);authorized=false;finishClipboard([first,second]);
+ await assert.rejects(pending,/блокировки изменилось/);assert.equal(puts,0);
+ authorized=true;pending=ssh.pasteFiles(id,'/',()=>authorized);finishClipboard([first,second]);
+ assert.deepEqual(await pending,{ok:true,count:2});assert.equal(puts,2);assert.equal(authorized,false);
+});

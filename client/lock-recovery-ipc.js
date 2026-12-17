@@ -17,7 +17,7 @@ function registerRecoveryIpc({ipcMain, getService, requireInteractiveClient, get
   ipcMain.handle('lock-recovery-activate', async (event, server, token) => {
     requireInteractiveClient(event);
     const service=getService(), coordinator=getCoordinator();
-    if (!service || !coordinator) return false;
+    if (!service || !coordinator || service.canActivate(server,token) !== true) return false;
     if (coordinator.isActive() && !coordinator.stop()) return false;
     return coordinator.start(server,token);
   });

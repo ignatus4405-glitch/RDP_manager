@@ -24,3 +24,33 @@ test('streamed save commits complete files and removes incomplete temporary file
   assert.deepEqual(await fs.readdir(dir), ['result.txt']);
   assert.equal(await fs.readFile(destination, 'utf8'), 'ABC');
 });
+
+test('lock revision changing during destination selection prevents a new file transfer', async t => {
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'rdp-write-lock-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ let release,valid=true;const writer=createRdpFileWriter({choosePath:()=>new Promise(resolve=>{release=resolve;})});
+ const pending=writer.begin('file',()=>valid);valid=false;release(path.join(dir,'file'));
+ await assert.rejects(pending,/блокировки изменилось/);assert.deepEqual(await fs.readdir(dir),[]);
+});
+
+test('lock revision changing while temporary file opens removes it and refuses a transfer', async t => {
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'rdp-write-open-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ let release,opened;const wait=new Promise(resolve=>{opened=resolve;}),gate=new Promise(resolve=>{release=resolve;});let valid=true;
+ const io={...fs,open:async(...args)=>{const handle=await fs.open(...args);opened();await gate;return handle;}};
+ const writer=createRdpFileWriter({choosePath:async()=>path.join(dir,'file'),io});
+ const pending=writer.begin('file',()=>valid);await wait;valid=false;release();
+ await assert.rejects(pending,/блокировки изменилось/);assert.deepEqual(await fs.readdir(dir),[]);
+});
+
+test('already started RDP file write is not interrupted by a later lock', async t => {
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'rdp-write-running-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ let valid=true;const destination=path.join(dir,'file'),writer=createRdpFileWriter({choosePath:async()=>destination});
+ const id=await writer.begin('file',()=>valid);valid=false;await writer.write(id,Buffer.from('data'));await writer.finish(id);
+ assert.equal(await fs.readFile(destination,'utf8'),'data');
+});
+
+test('authorization failure after opening a temporary file removes it', async t => {
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'rdp-write-auth-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ let checks=0;const writer=createRdpFileWriter({choosePath:async()=>path.join(dir,'file')});
+ await assert.rejects(writer.begin('file',()=>{if(++checks===3)throw Error('guard error');return true;}),/блокировки изменилось/);
+ assert.deepEqual(await fs.readdir(dir),[]);
+});

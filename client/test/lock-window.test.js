@@ -3,7 +3,7 @@ const {test}=require('node:test'), assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events');
 const {pathToFileURL}=require('node:url');
 const {createLockWindow,lockPage}=require('../lock-window');
-function setup({verify=async()=> 'ok',exit=async()=>true,failReveal=false}={}) {
+function setup({verify=async()=> 'ok',exit=async()=>true,failReveal=false,commitReveal=()=>true,rollbackReveal=()=>{}}={}) {
   const windows=[], calls=[], scheduled=[];
   class Window extends EventEmitter {
     constructor(options){super();this.options=options;this.destroyed=false;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=fn=>{this.openHandler=fn;};windows.push(this);}
@@ -13,7 +13,7 @@ function setup({verify=async()=> 'ok',exit=async()=>true,failReveal=false}={}) {
   }
   const main={visible:true,isDestroyed:()=>false,hide(){this.visible=false;calls.push('main-hide');},show(){this.visible=true;calls.push('main-show');}};
   const web={setLocked(value){calls.push('web-'+value);if(!value&&failReveal)throw Error('view failure');}};
-  const errors=[],manager=createLockWindow({BrowserWindow:Window,getMainWindow:()=>main,webAppView:web,verifyPassword:verify,exitSession:exit,onFailure:e=>errors.push(e),schedule:fn=>scheduled.push(fn)});
+  const errors=[],manager=createLockWindow({BrowserWindow:Window,getMainWindow:()=>main,webAppView:web,verifyPassword:verify,exitSession:exit,commitReveal,rollbackReveal,onFailure:e=>errors.push(e),schedule:fn=>scheduled.push(fn)});
   return {manager,windows,calls,main,errors,scheduled,event:()=>({sender:windows[0].webContents,senderFrame:windows[0].webContents.mainFrame})};
 }
 test('lock hides parent and web view, blocks close and protects its document',async()=>{
@@ -110,4 +110,62 @@ test('security event invalidates in-flight password verification without reveali
  let resolve;const a=setup({verify:()=>new Promise(r=>{resolve=r;})});a.manager.show();
  const pending=a.manager.verify(a.event(),'password');assert.equal(a.manager.invalidate(),true);resolve('ok');
  assert.deepEqual(await pending,{ok:false,code:'stale'});assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);
+});
+
+test('initial failures schedule bounded recovery without a second security event',()=>{
+ for(const failure of ['hide','view','creation']){
+  const a=setup(),queue=[];let attempts=0,created=0,viewLocked=false;
+  const hide=a.main.hide;
+  if(failure==='hide') a.main.hide=function(){if(++attempts===1)throw Error('hide failed');hide.call(this);};
+  const view={setLocked(value){if(failure==='view' && ++attempts===1)throw Error('view failed');viewLocked=value;}};
+  class Window extends EventEmitter{
+   constructor(){super();if(failure==='creation' && ++attempts===1)throw Error('creation failed');created++;this.webContents=new EventEmitter();this.webContents.mainFrame={url:''};this.webContents.setWindowOpenHandler=()=>{};}
+   loadFile(file){this.webContents.mainFrame.url=pathToFileURL(file).href;}isDestroyed(){return false;}focus(){}
+  }
+  const manager=createLockWindow({BrowserWindow:Window,getMainWindow:()=>a.main,webAppView:view,verifyPassword:async()=> 'ok',exitSession:async()=>true,schedule:fn=>queue.push(fn)});
+  assert.throws(()=>manager.show(),/failed/,failure);assert.equal(manager.isLocked(),true);assert.equal(queue.length,1);
+  if(failure!=='hide')assert.equal(a.main.visible,false);
+  queue.shift()();assert.equal(a.main.visible,false);assert.equal(viewLocked,true);assert.equal(created,1);assert.equal(queue.length,0);
+ }
+});
+
+test('repeated initial protection failures exhaust recovery without showing a lock window',()=>{
+ const a=setup(),queue=[];let attempts=0;
+ const manager=createLockWindow({BrowserWindow:class {},getMainWindow:()=>a.main,webAppView:{setLocked(){attempts++;throw Error('view failed');}},verifyPassword:async()=> 'ok',exitSession:async()=>true,schedule:fn=>queue.push(fn)});
+ assert.throws(()=>manager.show(),/view failed/);for(let i=0;i<3;i++){assert.equal(queue.length,1);queue.shift()();}
+ assert.equal(attempts,4);assert.equal(queue.length,0);assert.equal(manager.isLocked(),true);assert.equal(a.main.visible,false);
+});
+
+
+test('synchronous commit must succeed before the window or view is shown',async()=>{
+ for(const commit of [()=>false,()=>{throw Error('source unavailable');}]){
+  let rollbacks=0;const a=setup({commitReveal:commit,rollbackReveal:()=>{rollbacks++;}});a.manager.show();
+  assert.deepEqual(await a.manager.verify(a.event(),'password'),{ok:false,code:'offline'});
+  assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);assert.equal(a.calls.includes('main-show'),false);assert.equal(rollbacks,1);
+ }
+});
+test('a security event reentering the reveal transition rolls it back',async()=>{
+ let a,rollbacks=0;a=setup({commitReveal:()=>{a.manager.invalidate();return true;},rollbackReveal:()=>{rollbacks++;}});a.manager.show();
+ assert.deepEqual(await a.manager.verify(a.event(),'password'),{ok:false,code:'offline'});assert.equal(a.main.visible,false);assert.equal(a.calls.includes('main-show'),false);assert.equal(a.manager.isLocked(),true);assert.equal(rollbacks,1);
+});
+
+test('failed hide during reveal rollback is retried even with a live lock window',async()=>{
+ const a=setup();a.manager.show();
+ let hides=0;
+ a.main.hide=function(){if(++hides===1)throw Error('hide failed');this.visible=false;};
+ a.main.show=function(){this.visible=true;throw Error('show failed after visibility changed');};
+ assert.deepEqual(await a.manager.verify(a.event(),'password'),{ok:false,code:'offline'});
+ assert.equal(a.manager.isLocked(),true);assert.equal(a.main.visible,true);
+ assert.equal(a.scheduled.length,1);a.scheduled.shift()();
+ assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);
+});
+
+test('security event does not cancel the retry of a failed rollback barrier',async()=>{
+ const a=setup();a.manager.show();let hides=0;
+ a.main.hide=function(){if(++hides===1)throw Error('hide failed');this.visible=false;};
+ a.main.show=function(){this.visible=true;throw Error('show failed');};
+ await a.manager.verify(a.event(),'password');
+ assert.equal(a.scheduled.length,1);a.manager.invalidate();assert.equal(a.scheduled.length,2);
+ a.scheduled.shift()();assert.equal(a.main.visible,true);a.scheduled.shift()();
+ assert.equal(a.main.visible,false);assert.equal(a.manager.isLocked(),true);
 });

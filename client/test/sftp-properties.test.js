@@ -30,3 +30,11 @@ test('local properties are read only', async (t) => {
   const data = await props.open('id', 'local', dir, 'file.txt'); assert.equal(data.size, 5); assert.equal(data.type, 'file');
   await assert.rejects(props.save('id', data.token, { mode: 0o600, uid: null, gid: null }), /только для обычных/i);
 });
+
+test('lock revision change before setstat rejects without changing remote properties',async()=>{
+ const state={busy:false};let paused=false,release,calls=0,writes=0;const stat=attributes();
+ state.sftp={lstat(_name,cb){calls++;if(paused)release=()=>cb(null,stat);else cb(null,stat);},setstat(_name,_attrs,cb){writes++;cb();}};
+ const props=createSftpProperties({getState:()=>state,isCurrent:()=>true});const opened=await props.open('id','remote','/','file');
+ let authorized=true;paused=true;const pending=props.save('id',opened.token,{mode:0o600,uid:null,gid:null},()=>authorized);
+ assert.equal(calls,2);authorized=false;release();await assert.rejects(pending,/блокировки изменилось/);assert.equal(writes,0);assert.equal(state.busy,false);
+});

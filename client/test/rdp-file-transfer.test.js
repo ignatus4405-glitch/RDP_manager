@@ -213,3 +213,44 @@ test('read-ahead tolerates a short response without returning uncached bytes', a
   callbacks.file_contents_response_callback({ streamId: sent[1].value.stream_id, data: Buffer.from('cdef') });
   assert.equal(Buffer.from(await next).toString(), 'cdef');
 });
+
+test('expired remote lock invalidates pending and cached file reads, but not unrelated locks', async () => {
+  const {transfer,callbacks,sent}=harness();
+  callbacks.files_available_callback([{name:'x',size:20}],17);const offer=transfer.virtualOffer();
+  const first=offer.read(0,0,3);await new Promise(resolve=>setImmediate(resolve));
+  callbacks.file_contents_response_callback({streamId:sent[0].value.stream_id,data:Buffer.from('abcdefghijklmnopqrst')});
+  assert.equal(Buffer.from(await first).toString(),'abc');
+  callbacks.locks_expired_callback(new Uint32Array([16]));assert.equal(Buffer.from(await offer.read(0,3,3)).toString(),'def');
+  const pending=offer.read(0,20,1);await new Promise(resolve=>setImmediate(resolve));
+  callbacks.locks_expired_callback(new Uint32Array([17]));
+  await assert.rejects(pending,/срок удалённого буфера истёк/i);
+  await assert.rejects(offer.read(0,0,1),/буфер или сессия изменились/i);
+  callbacks.file_contents_response_callback({streamId:sent.at(-1).value.stream_id,data:Buffer.from('x')});
+});
+
+test('expired clipboard clear cannot erase a newer offer or act on a new session', async () => {
+  const callbacks={},published=[];let release;
+  const gate=new Promise(resolve=>{release=resolve;}),session={invokeExtension(){}};
+  const transfer=createRdpFileTransfer({getSession:()=>session,Extension,onStatus(){},virtualClipboard:{
+    publish:async offer=>{published.push(offer.files[0].name);if(published.length===1)await gate;},clear:async()=>published.push('clear'),
+  }});
+  transfer.setup({extension:ext=>{callbacks[ext.name]=ext.value;}});
+  callbacks.files_available_callback([{name:'old',size:1}],1);await new Promise(resolve=>setImmediate(resolve));
+  callbacks.locks_expired_callback(new Uint32Array([1]));callbacks.files_available_callback([{name:'new',size:1}],2);
+  release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(published,['old','new']);
+  const oldExpiration=callbacks.locks_expired_callback;transfer.reset();transfer.setup({extension:ext=>{callbacks[ext.name]=ext.value;}});
+  callbacks.files_available_callback([{name:'fresh',size:1}],3);oldExpiration(new Uint32Array([3]));
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(published,['old','new','clear','fresh']);
+});
+
+test('expired lock while a destination is opening aborts without requesting file data', async () => {
+  const callbacks={},sent=[];let finishOpen,aborted=0;
+  const session={invokeExtension:ext=>sent.push(ext)};
+  const transfer=createRdpFileTransfer({getSession:()=>session,Extension,onStatus(){},openFile:()=>new Promise(resolve=>{finishOpen=resolve;})});
+  transfer.setup({extension:ext=>{callbacks[ext.name]=ext.value;}});
+  callbacks.files_available_callback([{name:'x',size:4}],8);const downloading=transfer.download();
+  const size=Buffer.alloc(8);size.writeBigUInt64LE(4n);
+  callbacks.file_contents_response_callback({streamId:sent[0].value.stream_id,data:size});await new Promise(resolve=>setImmediate(resolve));
+  callbacks.locks_expired_callback(new Uint32Array([8]));finishOpen({write:async()=>{},close:async()=>{},abort:async()=>{aborted++;}});
+  await assert.rejects(downloading,/удалённый буфер изменился/i);assert.equal(aborted,1);assert.equal(sent.length,1);
+});

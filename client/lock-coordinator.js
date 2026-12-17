@@ -6,21 +6,36 @@ const {createLockWindow} = require('./lock-window');
 // Composition only; not registered in main.js. Integration must authenticate
 // all IPC senders, protect/hide native dialogs and windows, and supply a token
 // installer that acknowledges the SAME renderer/session before showing it.
-function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindow, webAppView, installToken, exitSession, cancelExit = () => {}, cancelInteractions = () => {}, cancelInstall = () => {}, dialogGuard = null, recoveryGuard = null, onError = () => {}, timerOptions = {}, schedule}) {
-  if (typeof installToken !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof cancelInteractions !== 'function' || typeof cancelInstall !== 'function' || typeof onError !== 'function' || (recoveryGuard && ['isArmed','bindIdentity'].some(name => typeof recoveryGuard[name] !== 'function')) || (dialogGuard && ['lock','unlock','activeCount'].some(name => typeof dialogGuard[name] !== 'function'))) throw new TypeError('Invalid lock dependencies');
+// timerFactory is main-process-only; the experimental input source is opt-in.
+function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindow, webAppView, installToken, exitSession, cancelExit = () => {}, cancelInteractions = () => {}, cancelInstall = () => {}, dialogGuard = null, recoveryGuard = null, onError = () => {}, timerOptions = {}, timerFactory = createIdleLockController, schedule}) {
+  if (typeof installToken !== 'function' || typeof exitSession !== 'function' || typeof cancelExit !== 'function' || typeof cancelInteractions !== 'function' || typeof cancelInstall !== 'function' || typeof onError !== 'function' || typeof timerFactory !== 'function' || (recoveryGuard && ['isArmed','bindIdentity'].some(name => typeof recoveryGuard[name] !== 'function')) || (dialogGuard && ['lock','unlock','activeCount'].some(name => typeof dialogGuard[name] !== 'function'))) throw new TypeError('Invalid lock dependencies');
   const identity = createLockIdentity({fetch});
-  let state = 'inactive', epoch = 0, pendingToken = null, earlySecurityEvent = null;
+  let state = 'inactive', epoch = 0, policyRevision = 0, pendingToken = null, earlySecurityEvent = null, dialogLockFailed = false, interactionCancelFailed = false, tokenCancelFailed = false;
   const report = error => { try { onError(error); } catch {} };
-  const cancelDelivery = () => { try { cancelInstall(); } catch (error) { report(error); } };
+  const cancelDelivery = () => { try { cancelInstall(); return true; } catch (error) { report(error); return false; } };
+  function cancelForLock() {
+    // Failure must not prevent hiding the parent, but also must not allow a
+    // reveal while outstanding actions or token delivery may still be live.
+    interactionCancelFailed = true;
+    try { cancelInteractions(); interactionCancelFailed = false; } catch (error) { report(error); }
+    tokenCancelFailed = !cancelDelivery();
+  }
+  function lockDialogs() {
+    if (!dialogGuard) return;
+    // Even if the dialog barrier fails, the main window must still be hidden.
+    // Never reveal again until a later security event establishes the barrier.
+    dialogLockFailed = true;
+    try { dialogGuard.lock(); dialogLockFailed = false; } catch (error) { report(error); }
+  }
   function interactionsPending() {
-    try { return !!(dialogGuard && dialogGuard.activeCount() !== 0) || (typeof webAppView?.hasPendingInteractions === 'function' && webAppView.hasPendingInteractions() !== false); }
+    try { return dialogLockFailed || interactionCancelFailed || tokenCancelFailed || !!(dialogGuard && dialogGuard.activeCount() !== 0) || (typeof webAppView?.hasPendingInteractions === 'function' && webAppView.hasPendingInteractions() !== false); }
     catch (error) { report(error); return true; }
   }
   let screen;
-  const timer = createIdleLockController({
+  const timer = timerFactory({
     ...timerOptions, powerMonitor, onError:report,
-    onLock:() => { try { cancelInteractions(); } catch (error) { report(error); } cancelDelivery(); dialogGuard?.lock(); pendingToken = null; epoch++; screen.show(); },
-    onRelock:() => { try { cancelInteractions(); } catch (error) { report(error); } cancelDelivery(); dialogGuard?.lock(); pendingToken = null; epoch++; screen.invalidate(); },
+    onLock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; if (screen.isLocked()) screen.invalidate(); screen.show(); },
+    onRelock:() => { cancelForLock(); lockDialogs(); pendingToken = null; epoch++; screen.invalidate(); },
   });
   screen = createLockWindow({
     BrowserWindow, getMainWindow, webAppView, schedule,
@@ -40,7 +55,15 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
       const installed = await installToken(token, boundIdentity);
       return installed === true && state === 'active' && timer.isLocked() && version === epoch && !interactionsPending();
     },
-    onUnlocked:() => { pendingToken = null; epoch++; timer.unlock(); dialogGuard?.unlock(); },
+    // Commit the timer and dialog state before the parent can be shown. If a
+    // prerequisite or reveal fails, re-latch the timer and reapply barriers.
+    commitReveal:() => {
+      if (!timer.isLocked() || !timer.unlock()) return false;
+      dialogGuard?.unlock();
+      return true;
+    },
+    rollbackReveal:() => { if (!timer.isLocked()) timer.lock('reveal-failed'); },
+    onUnlocked:() => { pendingToken = null; epoch++; },
     exitSession:async force => {
       const version = epoch;
       if (state !== 'active' || !timer.isLocked()) return false;
@@ -63,32 +86,41 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
     powerMonitor.on('lock-screen', systemLock);
     powerMonitor.on('suspend', suspend);
     try {
-      if (!await identity.bind(server, token)) return false;
+      if (!await identity.bind(server, token) || state !== 'binding' || epoch !== version) return false;
       if (!recoveryGuard.isArmed() || !recoveryGuard.bindIdentity(identity.snapshot())) return false;
       const minutes = await identity.readPolicy(token);
       if (state !== 'binding' || epoch !== version || minutes === null) return false;
       if (dialogGuard && dialogGuard.activeCount() !== 0) return false;
       dialogGuard?.unlock(); state = 'active'; timer.start(minutes);
+      // An asynchronous source must prove readiness before the renderer may
+      // display authenticated data. A failed/stale source never activates.
+      if (typeof timer.ready === 'function' && await timer.ready() !== true) {
+        if (state === 'active' && epoch === version && !timer.isLocked() && !screen.isLocked()) { timer.stop(); identity.clear(); state = 'inactive'; }
+        return false;
+      }
+      if (state !== 'active' || epoch !== version) return false;
       const reason = earlyLock || earlySecurityEvent; earlySecurityEvent = null;
       if (reason) timer.lock(reason);
       return true;
     } catch (error) {
       report(error);
-      if (state === 'active' && !timer.isLocked() && !screen.isLocked()) { timer.stop(); identity.clear(); state = 'inactive'; }
+      if (epoch === version && state === 'active' && !timer.isLocked() && !screen.isLocked()) { timer.stop(); identity.clear(); state = 'inactive'; }
       return false;
     }
     finally {
       powerMonitor.removeListener('lock-screen', systemLock);
       powerMonitor.removeListener('suspend', suspend);
-      if (state === 'binding') { identity.clear(); state = 'inactive'; }
+      if (state === 'binding' && epoch === version) { identity.clear(); state = 'inactive'; }
     }
   }
   // Renderer-facing IPC must only expose this while unlocked and must not let
   // callers replace the bound identity. The timeout itself comes from server.
   async function updatePolicy(token) {
     if (state !== 'active') return false;
-    const version = epoch, minutes = await identity.readPolicy(token);
-    if (state !== 'active' || epoch !== version || minutes === null) return false;
+    const version = epoch, request = ++policyRevision, minutes = await identity.readPolicy(token);
+    // A slow older request must never undo a later policy refresh, including
+    // when that later refresh failed and the previous policy was retained.
+    if (state !== 'active' || epoch !== version || request !== policyRevision || minutes === null) return false;
     timer.update(minutes); return true;
   }
   // Main process calls this for OS lock/suspend while activation has not yet
@@ -98,6 +130,11 @@ function createLockCoordinator({fetch, powerMonitor, BrowserWindow, getMainWindo
     earlySecurityEvent = reason; return true;
   }
   function stop() {
+    // Logout while startup is awaiting the server must invalidate the pending
+    // bind. Its finalizer must not clear a newer activation's identity.
+    if (state === 'binding') {
+      epoch++; pendingToken = null; identity.clear(); state = 'inactive'; return true;
+    }
     if (state !== 'active' || timer.isLocked() || screen.isLocked()) return false;
     cancelDelivery(); epoch++; pendingToken = null; timer.stop(); identity.clear(); state = 'inactive'; return true;
   }

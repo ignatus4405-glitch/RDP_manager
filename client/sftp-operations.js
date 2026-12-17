@@ -21,7 +21,7 @@ function createSftpOperations({ getState, isCurrent, confirmDelete, stageFile, p
   }
   // SFTP has no no-follow directory handles; lstat checks reduce, but cannot
   // eliminate, races with a server-side rename or symlink substitution.
-  async function copyRemoteFile(state, source, destination, info, local) {
+  async function copyRemoteFile(state, source, destination, info, local, begin) {
     const sftp = state.sftp; let input, output;
     try {
       input = await call(sftp, 'open', source, 'r');
@@ -29,6 +29,7 @@ function createSftpOperations({ getState, isCurrent, confirmDelete, stageFile, p
       if (!opened.isFile() || opened.size !== info.size || opened.mtime !== info.mtime || opened.mode !== info.mode) throw new Error('Исходный файл изменился.');
       ensure(state);
       let writable;
+      begin();
       if (local) writable = require('node:fs').createWriteStream(destination, { flags: 'wx', mode: 0o600 });
       else { output = await call(sftp, 'open', destination, 'wx'); writable = sftp.createWriteStream(destination, { handle: output, autoClose: false }); }
       const readable = sftp.createReadStream(source, { handle: input, autoClose: false }); let done = 0;
@@ -39,7 +40,7 @@ function createSftpOperations({ getState, isCurrent, confirmDelete, stageFile, p
       if (output) await call(sftp, 'close', output).catch(() => {});
     }
   }
-  async function copyRemoteTree(state, source, destination, initial, local) {
+  async function copyRemoteTree(state, source, destination, initial, local, begin) {
     const stack = [{ source, destination, info: initial, depth: 0 }];
     let count = 0;
     while (stack.length) {
@@ -49,8 +50,9 @@ function createSftpOperations({ getState, isCurrent, confirmDelete, stageFile, p
       const info = await stat(state, 'remote', item.source);
       if (!info || info.mode !== item.info.mode || info.size !== item.info.size || info.mtime !== item.info.mtime) throw new Error(`Объект изменился: ${item.source}`);
       if (info.isSymbolicLink()) throw new Error(`Символические ссылки не копируются: ${item.source}`);
-      if (info.isFile()) { await copyRemoteFile(state, item.source, item.destination, info, local); continue; }
+      if (info.isFile()) { await copyRemoteFile(state, item.source, item.destination, info, local, begin); continue; }
       if (!info.isDirectory()) throw new Error(`Неподдерживаемый тип объекта: ${item.source}`);
+      begin();
       if (local) await fs.mkdir(item.destination, { mode: 0o700 });
       else await call(state.sftp, 'mkdir', item.destination);
       ensure(state);
@@ -66,7 +68,12 @@ function createSftpOperations({ getState, isCurrent, confirmDelete, stageFile, p
       }
     }
   }
-  async function perform(id, side, directory, name, action, value) {
+  async function perform(id, side, directory, name, action, value, authorized = () => true) {
+    if (typeof authorized !== 'function') throw new TypeError('Invalid authorization');
+    let started = false;
+    const authorize = () => { if (authorized() !== true) throw new Error('Состояние блокировки изменилось; действие отменено.'); };
+    // Once a multi-step copy starts, do not interrupt it solely for locking.
+    const begin = () => { if (!started) { authorize(); started = true; } };
     const state = getState(id); if (!['local', 'remote'].includes(side)) throw new Error('Неизвестная панель.');
     const windows = side === 'local' && process.platform === 'win32'; validPath(side, directory); validName(name, windows);
     if (!['rename', 'move', 'duplicate', 'delete', 'clipboard'].includes(action)) throw new Error('Неизвестное действие.');
@@ -82,19 +89,21 @@ function createSftpOperations({ getState, isCurrent, confirmDelete, stageFile, p
         ensure(state);
         const latest = await stat(state, side, source);
         if (!latest || latest.mode !== info.mode || latest.size !== info.size || (side === 'local' ? (latest.mtimeMs !== info.mtimeMs || latest.dev !== info.dev || latest.ino !== info.ino) : latest.mtime !== info.mtime) || latest.isSymbolicLink() !== info.isSymbolicLink()) throw new Error('Объект изменился. Обновите список и повторите удаление.');
+        ensure(state); begin();
         if (side === 'local') { if (latest.isDirectory()) await fs.rmdir(source); else await fs.unlink(source); }
         else await call(state.sftp, latest.isDirectory() ? 'rmdir' : 'unlink', source);
         return { ok: true };
       }
       if (action === 'clipboard') {
-        if (side === 'local') { ensure(state); await publishFile(source); return { ok: true }; }
+        if (side === 'local') { ensure(state); authorize(); await publishFile(source); return { ok: true }; }
         if (!info.isFile() && !info.isDirectory()) throw new Error('Символические ссылки не копируются в буфер.');
         validName(name, process.platform === 'win32');
+        authorize();
         const staged = await stageFile(name);
         try {
           ensure(state);
-          await copyRemoteTree(state, source, staged.file, info, true);
-          ensure(state); await publishFile(staged.file); staged.keep();
+          await copyRemoteTree(state, source, staged.file, info, true, begin);
+          ensure(state); authorize(); await publishFile(staged.file); staged.keep();
         } catch (error) { await staged.discard(); throw error; }
         return { ok: true, staged: true };
       }
@@ -107,15 +116,16 @@ function createSftpOperations({ getState, isCurrent, confirmDelete, stageFile, p
       if (action === 'duplicate') {
         if (side === 'local') {
           if (!info.isFile()) throw new Error('Дублирование локальных папок и ссылок пока не поддерживается.');
-          await fs.copyFile(source, destination, require('node:fs').constants.COPYFILE_EXCL);
+          begin(); await fs.copyFile(source, destination, require('node:fs').constants.COPYFILE_EXCL);
         } else {
           if (!info.isFile() && !info.isDirectory()) throw new Error('Символические ссылки не копируются.');
-          try { await copyRemoteTree(state, source, destination, info, false); }
+          try { await copyRemoteTree(state, source, destination, info, false, begin); }
           catch (error) { throw new Error(`Дублирование прервано; частичная копия может остаться в месте назначения. ${error.message}`); }
         }
       } else {
         // SFTP v3 rename should reject an existing destination; some servers may
         // behave differently if another process creates it after the check.
+        begin();
         if (side === 'local') await fs.rename(source, destination); else await call(state.sftp, 'rename', source, destination);
       }
       ensure(state); return { ok: true };

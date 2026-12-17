@@ -8,8 +8,8 @@ const {createLockIdentity} = require('./lock-identity');
 // This service is not yet connected to application startup/IPC.
 function createLockRecoveryService({directory, fetch, isLocked, securityRevision, mayClose, guardOptions = {}}) {
   if (typeof fetch !== 'function' || typeof isLocked !== 'function' || typeof securityRevision !== 'function' || typeof mayClose !== 'function') throw new TypeError('Invalid recovery service dependencies');
-  let proof = null, busy = false, generation = 0;
-  const anchor = createLockIdentity({fetch});
+  let proof = null, busy = false, generation = 0, startupAllowed = null, authorization = null;
+  let anchor = createLockIdentity({fetch});
   function newGuard() {
     return createLockRecoveryGuard({
       ...guardOptions, directory,
@@ -20,13 +20,22 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
   let guard = newGuard();
   const guards = [guard];
   const stable = (epoch, revision) => generation === epoch && !isLocked() && securityRevision() === revision;
-  function arm() { return guard.arm(); }
+  function arm() {
+    const result = guard.arm();
+    if (startupAllowed === null) startupAllowed = result.armed === true && result.restoreAllowed === true;
+    return result;
+  }
+  function canActivate(server, token) {
+    return !busy && !isLocked() && guard.isArmed() && !!authorization && authorization.verified === true &&
+      authorization.server === server && authorization.token === token && authorization.revision === securityRevision();
+  }
   async function bind(server, token) {
     if (busy || !guard.isArmed() || isLocked()) return false;
-    busy = true; const epoch = ++generation, revision = securityRevision();
+    authorization = null;
+    busy = true; const epoch = ++generation, revision = securityRevision(), currentAnchor = anchor;
     try {
-      if (!await anchor.bind(server, token) || !stable(epoch, revision)) return false;
-      const current = anchor.snapshot();
+      if (!await currentAnchor.bind(server, token) || !stable(epoch, revision)) return false;
+      const current = currentAnchor.snapshot();
       if (!current || !stable(epoch, revision)) return false;
       if (!guard.bindIdentity(current)) {
         // Keep every previous marker until orderly exit. Removing it while a
@@ -38,26 +47,42 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
         if (!next.bindIdentity(current) || !stable(epoch, revision)) return false;
         guard = next;
       }
+      authorization = {server, token, revision, verified:startupAllowed === true};
       return true;
     } catch { return false; }
-    finally { busy = false; }
+    finally { if (generation === epoch) busy = false; }
   }
   // A renderer may request this operation, but cannot supply a claimed result:
   // the password and bound session are rechecked with the original server.
   async function verifyAndClear(password) {
-    if (busy || !guard.isArmed() || !guard.isBound() || !anchor.isBound() || isLocked()) return false;
-    busy = true; const epoch = generation, revision = securityRevision(), current = anchor.snapshot();
+    const denied = () => ({verified:false, cleared:false});
+    if (busy || !guard.isArmed() || !guard.isBound() || !anchor.isBound() || isLocked()) return denied();
+    if (!authorization) return denied();
+    authorization.verified = false;
+    busy = true; const epoch = generation, revision = securityRevision(), currentAnchor = anchor, current = anchor.snapshot();
     try {
-      const result = await anchor.verify(password);
-      if (result.status !== 'ok' || !stable(epoch, revision)) return false;
+      const result = await currentAnchor.verify(password);
+      if (result.status !== 'ok' || !stable(epoch, revision)) return denied();
+      authorization.verified = true; authorization.revision = revision;
       proof = current;
-      return guard.clearStaleAfterPassword(current);
-    } catch { return false; }
-    finally { proof = null; busy = false; }
+      // A verified password authorizes this login, not removal of unrelated,
+      // live, corrupt or inaccessible markers. Keep these results distinct.
+      return {verified:true, cleared:guard.clearStaleAfterPassword(current)};
+    } catch { return denied(); }
+    finally { if (generation === epoch) { proof = null; busy = false; } }
+  }
+  // Ending an unlocked session invalidates any pending bind/password proof but
+  // retains all recovery markers. A new identity anchor prevents a hung old
+  // verifier from blocking or altering a subsequent login.
+  function cancelPending() {
+    if (isLocked()) return false;
+    generation++; proof = null; busy = false; authorization = null; anchor.clear();
+    anchor = createLockIdentity({fetch});
+    return true;
   }
   function close() {
     if (busy || isLocked()) return false;
-    generation++;
+    generation++; authorization = null;
     let released = true;
     for (const item of guards) if (item.isArmed() && !item.release()) released = false;
     if (released) anchor.clear();
@@ -65,6 +90,6 @@ function createLockRecoveryService({directory, fetch, isLocked, securityRevision
   }
   // The returned guard has no password-verified cleanup API exposed. It can be
   // supplied to the lock coordinator only from main process code.
-  return {arm, bind, verifyAndClear, close, get recoveryGuard() { return guard; }};
+  return {arm, bind, verifyAndClear, canActivate, cancelPending, close, get recoveryGuard() { return guard; }};
 }
 module.exports = {createLockRecoveryService};

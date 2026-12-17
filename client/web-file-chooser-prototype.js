@@ -1,7 +1,7 @@
 'use strict';
 // Experimental test-only Chromium DevTools file-chooser interception.
-// Not connected to the application or packaged: in particular, cross-process
-// frames, browser/DevTools detach and in-flight DOM commands require further
+// Connected only in the unpackaged Windows test mode, never in production.
+// Browser/DevTools detach and in-flight DOM commands require further
 // investigation before this can serve as a lock boundary.
 function createWebFileChooserPrototype({contents, window, dialogs, isLocked, allowDirectories = false, onFailure = () => {}, onUnsupported = () => {}}) {
   if (!contents?.debugger || !window || typeof dialogs?.showOpenDialog !== 'function' || typeof isLocked !== 'function') throw new TypeError('Invalid chooser dependencies');
@@ -54,8 +54,8 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, all
       if (!closed) await debug.sendCommand('Runtime.runIfWaitingForDebugger',{},id);
     } catch (error) { if (!closed) fail(error); }
   }
-  // Experimental JS confirmation bridge. Unsupported prompt/beforeunload
-  // dialogs are cancelled rather than silently authorizing navigation/input.
+  // Experimental JS dialog bridge. Unsupported dialogs are cancelled rather
+  // than silently authorizing navigation or input.
   async function javascriptDialog(params,sessionId) {
     if (closed) return;
     pendingJs++;
@@ -108,7 +108,9 @@ function createWebFileChooserPrototype({contents, window, dialogs, isLocked, all
     if (closed) return;
     closed=true;enabled=false;invalidate();
     debug.removeListener('message',message);debug.removeListener('detach',detached);contents.removeListener('did-start-navigation',navigation);
-    if (debug.isAttached()) { try { debug.detach(); } catch {} }
+    // Propagate teardown failure: callers must keep the lock barrier closed
+    // when it is unknown whether interception was removed successfully.
+    if (debug.isAttached()) debug.detach();
   }
   return {start,close,invalidate,isPending:()=>pending || pendingJs > 0};
 }

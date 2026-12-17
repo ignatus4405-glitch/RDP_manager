@@ -23,6 +23,7 @@ const { registerLockIpc } = require('./lock-ipc');
 const { registerRecoveryIpc } = require('./lock-recovery-ipc');
 const { createLockRecoveryService } = require('./lock-recovery-service');
 const { createLockCoordinator } = require('./lock-coordinator');
+const { createWindowsApplicationIdleFactory } = require('./windows-application-idle-factory');
 const { createLockedSessionExit } = require('./locked-session-exit');
 const { createRdpFileWriter } = require('./rdp-file-writer');
 const { createClipboardFileSource } = require('./clipboard-file-source');
@@ -464,11 +465,21 @@ async function runInteractiveClient(event, operation) {
   if (coordinator !== lockCoordinator || revision !== coordinator?.securityRevision()) throw new Error('Состояние блокировки изменилось.');
   return result;
 }
+// Capture a main-process-only authorization for a mutation that has not yet
+// begun. Once a multi-chunk write starts, stopping it can corrupt the file.
+function captureInteractiveClient(event) {
+  requireInteractiveClient(event);
+  const coordinator = lockCoordinator, revision = coordinator?.securityRevision();
+  return () => {
+    try { requireInteractiveClient(event); return coordinator === lockCoordinator && revision === coordinator?.securityRevision(); }
+    catch { return false; }
+  };
+}
 function requireTrustedWindow(event) {
   if (serverManagerWindow && event.sender === serverManagerWindow.webContents) return requireServerManager(event);
   return requireClientWindow(event);
 }
-registerLockIpc({ipcMain, getCoordinator:() => lockCoordinator, requireClientWindow});
+registerLockIpc({ipcMain, getCoordinator:() => lockCoordinator, getRecoveryService:() => lockRecoveryService, requireClientWindow});
 registerRecoveryIpc({ipcMain, getService:() => lockRecoveryService, requireInteractiveClient, getCoordinator:() => lockCoordinator});
 ipcMain.on('rdp-layout-focus', (event, focused, token) => {
   try { requireClientWindow(event); } catch { return; }
@@ -488,21 +499,21 @@ ipcMain.handle('ssh-open', (event, options) => { requireInteractiveClient(event)
 ipcMain.handle('ssh-close', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.close(id); });
 ipcMain.handle('ssh-write', (event, id, data) => { requireInteractiveClient(event); return sshSession.write(id, data); });
 ipcMain.handle('ssh-resize', (event, id, cols, rows) => { requireClientWindow(event); return sshSession.resize(id, cols, rows); });
-ipcMain.handle('ssh-list', (event, id, directory) => { requireClientWindow(event); return sshSession.list(id, directory); });
-ipcMain.handle('ssh-properties-open', (event, id, side, dir, name) => { requireClientWindow(event); return sshSession.propertiesOpen(id, side, dir, name); });
-ipcMain.handle('ssh-properties-save', (event, id, token, changes) => { requireInteractiveClient(event); return sshSession.propertiesSave(id, token, changes); });
+ipcMain.handle('ssh-list', (event, id, directory) => { return runInteractiveClient(event, () => sshSession.list(id, directory)); });
+ipcMain.handle('ssh-properties-open', (event, id, side, dir, name) => { return runInteractiveClient(event, () => sshSession.propertiesOpen(id, side, dir, name)); });
+ipcMain.handle('ssh-properties-save', (event, id, token, changes) => { const current = captureInteractiveClient(event); return sshSession.propertiesSave(id, token, changes, current); });
 ipcMain.handle('ssh-properties-reset', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.propertiesReset(id); });
-ipcMain.handle('ssh-operate', (event, id, side, directory, name, action, value) => { requireClientWindow(event); return sshSession.operate(id, side, directory, name, action, value); });
-ipcMain.handle('ssh-editor-open', (event, id, side, dir, name) => { requireClientWindow(event); return sshSession.editorOpen(id, side, dir, name); });
-ipcMain.handle('ssh-editor-save', (event, id, token, text) => { requireClientWindow(event); return sshSession.editorSave(id, token, text); });
+ipcMain.handle('ssh-operate', (event, id, side, directory, name, action, value) => { const current = captureInteractiveClient(event); return sshSession.operate(id, side, directory, name, action, value, current); });
+ipcMain.handle('ssh-editor-open', (event, id, side, dir, name) => { return runInteractiveClient(event, () => sshSession.editorOpen(id, side, dir, name)); });
+ipcMain.handle('ssh-editor-save', (event, id, token, text) => { const current = captureInteractiveClient(event); return sshSession.editorSave(id, token, text, current); });
 ipcMain.handle('ssh-editor-reset', (event, id) => { requireClientWindow(event); if (typeof id === 'string') sshSession.editorReset(id); });
-ipcMain.handle('ssh-create-file', (event, id, side, directory, name) => { requireClientWindow(event); return sshSession.createFile(id, side, directory, name); });
-ipcMain.handle('ssh-create-link', (event, id, side, directory, name, target) => { requireClientWindow(event); return sshSession.createLink(id, side, directory, name, target); });
-ipcMain.handle('ssh-create-directory', (event, id, side, directory, name) => { requireClientWindow(event); return sshSession.createDirectory(id, side, directory, name); });
-ipcMain.handle('ssh-paste-files', (event, id, directory) => { requireClientWindow(event); return sshSession.pasteFiles(id, directory); });
-ipcMain.handle('ssh-local-list', (event, id, directory) => { requireClientWindow(event); return sshSession.localList(id, directory); });
-ipcMain.handle('ssh-transfer-between', (event, id, local, remote, name, direction) => { requireClientWindow(event); return sshSession.transferBetween(id, local, remote, name, direction); });
-ipcMain.handle('ssh-transfer', (event, id, remote, direction) => { requireClientWindow(event); return sshSession.transfer(id, remote, direction); });
+ipcMain.handle('ssh-create-file', (event, id, side, directory, name) => { requireInteractiveClient(event); return sshSession.createFile(id, side, directory, name); });
+ipcMain.handle('ssh-create-link', (event, id, side, directory, name, target) => { requireInteractiveClient(event); return sshSession.createLink(id, side, directory, name, target); });
+ipcMain.handle('ssh-create-directory', (event, id, side, directory, name) => { requireInteractiveClient(event); return sshSession.createDirectory(id, side, directory, name); });
+ipcMain.handle('ssh-paste-files', (event, id, directory) => { const current = captureInteractiveClient(event); return sshSession.pasteFiles(id, directory, current); });
+ipcMain.handle('ssh-local-list', (event, id, directory) => { return runInteractiveClient(event, () => sshSession.localList(id, directory)); });
+ipcMain.handle('ssh-transfer-between', (event, id, local, remote, name, direction) => { const current = captureInteractiveClient(event); return sshSession.transferBetween(id, local, remote, name, direction, current); });
+ipcMain.handle('ssh-transfer', (event, id, remote, direction) => { const current = captureInteractiveClient(event); return sshSession.transfer(id, remote, direction, current); });
 ipcMain.handle('rdp-virtual-available', (event) => { requireClientWindow(event); return process.platform === 'win32' && fs.existsSync(virtualClipboardExecutable); });
 ipcMain.handle('rdp-virtual-active', (event) => { requireClientWindow(event); return windowsVirtualClipboard.isActive(); });
 ipcMain.handle('rdp-virtual-publish', async (event, files, expectedFingerprint, asyncMode) => {
@@ -539,9 +550,9 @@ ipcMain.handle('rdp-selected-files-choose', event => runInteractiveClient(event,
 ipcMain.handle('rdp-selected-files-read', (event,id,offset,size) => { requireClientWindow(event); return selectedFileSource.read(id,offset,size); });
 ipcMain.handle('rdp-selected-files-reset', event => { requireClientWindow(event); selectedFileSource.reset(); });
 ipcMain.handle('rdp-file-begin', (event, name) => {
-  requireClientWindow(event);
+  const current = captureInteractiveClient(event);
   const safeName = String(name || 'file').split(/[\\/]/).pop().replace(/[\x00-\x1f<>:"|?*]/g, '_') || 'file';
-  return fileWriter.begin(safeName);
+  return fileWriter.begin(safeName, current);
 });
 ipcMain.handle('rdp-file-write', (event, id, chunk) => { requireClientWindow(event); return fileWriter.write(id, chunk); });
 ipcMain.handle('rdp-file-finish', (event, id) => { requireClientWindow(event); return fileWriter.finish(id); });
@@ -638,7 +649,16 @@ app.whenReady().then(() => {
             return true;
           },
         });
+        // Explicit source-mode experiment only; never opt packaged clients in.
+        // Failure to start this source must prevent activation; it is not yet
+        // a trusted production input boundary.
+        const applicationIdleTest = process.platform === 'win32' && process.env.RDP_MANAGER_TEST_APPLICATION_IDLE === '1';
+        const timerFactory = applicationIdleTest ? createWindowsApplicationIdleFactory({
+          getMainWindow:() => mainWindow,
+          executable:process.env.RDP_MANAGER_TEST_IDLE_HELPER || path.join(__dirname, 'build', 'app-idle-hook.exe'),
+        }) : undefined;
         lockCoordinator = createLockCoordinator({
+          ...(timerFactory ? {timerFactory} : {}),
           fetch:(...args) => net.fetch(...args), powerMonitor, BrowserWindow,
           getMainWindow:() => mainWindow, webAppView, dialogGuard:nativeDialogs,
           recoveryGuard:{isArmed:() => lockRecoveryService.recoveryGuard.isArmed(), bindIdentity:identity => lockRecoveryService.recoveryGuard.bindIdentity(identity)},

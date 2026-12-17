@@ -343,3 +343,27 @@ test('authenticated idle RDP WebSocket closes after first-message deadline', {ti
   const start=Date.now();const code=await new Promise(resolve=>ws.once('close',resolve));
   const elapsed=Date.now()-start;assert.equal(code,1006);assert.ok(elapsed>=8500 && elapsed<14500,`closed after ${elapsed} ms`);
 });
+
+test('WebSocket upgrade fails closed on session database errors without stopping the server',async t=>{
+ const {sessions}=require('../src/auth-session-runtime');
+ const session=sessions.create(1,0,Date.now()+60000);assert.ok(session);
+ const server=http.createServer((_req,res)=>res.end('ok')),wss=attachRdpGateway(server,{sessionCheckIntervalMs:60000});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const originalPrepare=db.prepare,originalValid=sessions.valid;
+ t.after(async()=>{db.prepare=originalPrepare;sessions.valid=originalValid;for(const ws of wss.clients)ws.terminate();await new Promise(resolve=>wss.close(resolve));await new Promise(resolve=>server.close(resolve));sessions.revoke(1,session.id);});
+ const issue=()=>rdpTickets.issue({userId:1,tokenVersion:0,sessionId:session.id,connectionId:1,ip:'127.0.0.1'});
+ const open=ticket=>new Promise((resolve,reject)=>{
+  const socket=new WebSocket(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket}`);
+  socket.once('open',()=>{socket.terminate();resolve(101);});
+  socket.once('unexpected-response',(_req,res)=>{res.resume();resolve(res.statusCode);});socket.once('error',reject);
+ });
+ for(const mode of ['user','session']){
+  const ticket=issue();assert.ok(ticket);
+  if(mode==='user')db.prepare=()=>{throw Error('private database diagnostic');};
+  else sessions.valid=()=>{throw Error('private session diagnostic');};
+  try{assert.equal(await open(ticket),503);}finally{db.prepare=originalPrepare;sessions.valid=originalValid;}
+  // The failed authorization consumed its one-shot ticket.
+  assert.equal(await open(ticket),401);
+  assert.equal(await open(issue()),101);
+ }
+});

@@ -46,8 +46,8 @@ test('API approval gates the exact gateway TLS socket; replacement and revocatio
   const x224 = Buffer.from('030000130ee000000000000100080003000000','hex');
   const cookie = Buffer.from('Cookie: mstshash=secret-user\r\n');
   const dirty=Buffer.concat([x224.subarray(0,11),cookie,x224.subarray(11)]); dirty.writeUInt16BE(dirty.length,2); dirty[4]=dirty.length-5;
-  const gateway = async () => {
-    const ticket = await (await post('/rdp/ticket',{connection_id:connectionId})).json();
+  const gateway = async (auth=token) => {
+    const ticket = await (await post('/rdp/ticket',{connection_id:connectionId},auth)).json();
     const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws/rdp?ticket=${ticket.ticket}`);
     await new Promise((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});
     const reply = new Promise((resolve,reject)=>{ws.once('message',resolve);ws.once('error',reject);});
@@ -88,6 +88,17 @@ test('API approval gates the exact gateway TLS socket; replacement and revocatio
   blocked=await inFlight; assert.deepEqual(blocked.reply,buildRDCleanPathError(1,403)); blocked.ws.terminate();
   assert.equal(records.at(-1).payload.length,0);
   db.prepare('UPDATE connections SET address=? WHERE id=?').run('127.0.0.1',connectionId);
+  // Revocation through a separate SQLite connection emits no in-process event.
+  // The gateway must recheck the bound session after the asynchronous handshake.
+  const sessions=require('../src/auth-session-runtime').sessions;
+  const bound=sessions.create(userId,0,Date.now()+60000);assert.ok(bound);
+  const boundToken=signToken({sub:userId,ver:0,sid:bound.id});
+  const sessionPeer=new Promise(resolve=>{gate=proceed=>{release=proceed;resolve();};});
+  const sessionFlight=gateway(boundToken);await sessionPeer;
+  const otherDb=new (require('node:sqlite').DatabaseSync)(path.join(dir,'rdp-manager.db'));
+  try {assert.equal(otherDb.prepare('DELETE FROM auth_sessions WHERE id=? AND user_id=?').run(bound.id,userId).changes,1);} finally {otherDb.close();}
+  release();blocked=await sessionFlight;assert.deepEqual(blocked.reply,buildRDCleanPathError(1,403));blocked.ws.terminate();
+  assert.equal(records.at(-1).payload.length,0);
   const probePeer = new Promise(resolve => {gate = proceed => {release=proceed; resolve();};});
   const pendingProbe=inspect(); await probePeer;
   db.prepare('UPDATE users SET token_version=1 WHERE id=?').run(userId); release();
