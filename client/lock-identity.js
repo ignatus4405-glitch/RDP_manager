@@ -4,7 +4,7 @@
 // and must never let the lock renderer supply the identity or receive a token.
 function createLockIdentity({fetch}) {
   if (typeof fetch !== 'function') throw new TypeError('Invalid fetch');
-  let identity = null, revision = 0, busy = false, accessToken = null, logoutPending = false, revoked = false;
+  let identity = null, revision = 0, accessRevision = 0, policyTokenRevision = 0, busy = false, accessToken = null, logoutPending = false, revoked = false;
   const request = {credentials:'omit', cache:'no-store', redirect:'error'};
   const sessionId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
   const token = value => typeof value === 'string' && value.length > 0 && value.length <= 16384 && !/[\r\n]/.test(value);
@@ -25,7 +25,7 @@ function createLockIdentity({fetch}) {
   // The server, not the renderer, supplies both identity and session id.
   // A failed or superseded bind leaves no old identity installed.
   async function bind(server, candidateToken) {
-    const version = ++revision; identity = null; accessToken = null; revoked = false; logoutPending = false;
+    const version = ++revision; identity = null; accessToken = null; accessRevision++; revoked = false; logoutPending = false;
     let base;
     try {
       base = serverUrl(server);
@@ -33,15 +33,16 @@ function createLockIdentity({fetch}) {
       const data = await me(base, candidateToken);
       if (version !== revision || !data || !sessionId(data.session_id) || !userValid(data.user)) return false;
       identity = Object.freeze({server:base, sessionId:data.session_id, userId:data.user.id, username:data.user.username});
-      accessToken = candidateToken;
+      accessToken = candidateToken; accessRevision++;
       return true;
     } catch { return false; }
   }
   // Fetch policy with a bearer proven to belong to the bound session. A
   // renderer-provided timeout must never be able to weaken the server policy.
   async function readPolicy(candidateToken) {
-    const current = identity, version = revision;
+    const current = identity, version = revision, tokenVersion = accessRevision;
     if (!current || !token(candidateToken) || logoutPending || revoked) return null;
+    const policyRequest = ++policyTokenRevision;
     try {
       const verified = await me(current.server, candidateToken);
       if (version !== revision || identity !== current || !verified || verified.session_id !== current.sessionId || !userValid(verified.user) || verified.user.id !== current.userId || verified.user.username !== current.username) return null;
@@ -49,11 +50,13 @@ function createLockIdentity({fetch}) {
       if (!response.ok) return null;
       const data = await response.json();
       if (version !== revision || identity !== current || logoutPending || revoked || !Number.isSafeInteger(data.idle_minutes) || data.idle_minutes < 1 || data.idle_minutes > 1440) return null;
-      accessToken = candidateToken;
+      // A slow policy request must not replace a token obtained by a later
+      // successful reauthentication or another newer policy request.
+      if (accessRevision === tokenVersion && policyRequest === policyTokenRevision) accessToken = candidateToken;
       return data.idle_minutes;
     } catch { return null; }
   }
-  function clear() { revision++; identity = null; accessToken = null; revoked = false; logoutPending = false; }
+  function clear() { revision++; accessRevision++; identity = null; accessToken = null; revoked = false; logoutPending = false; }
   async function verify(password) {
     const current = identity, version = revision;
     if (!current || revoked || logoutPending) return {status:'expired'};
@@ -73,7 +76,7 @@ function createLockIdentity({fetch}) {
       if (version !== revision || identity !== current) return {status:'stale'};
       if (!verified || verified.session_id !== current.sessionId || !userValid(verified.user) || verified.user.id !== current.userId || verified.user.username !== current.username) return {status:'expired'};
       if (logoutPending || revoked) return {status:'stale'};
-      accessToken = data.token;
+      accessToken = data.token; accessRevision++;
       return {status:'ok', token:data.token};
     } catch { return {status:version === revision && identity === current ? 'offline' : 'stale'}; }
     finally { busy = false; }
@@ -87,7 +90,7 @@ function createLockIdentity({fetch}) {
     try {
       const response = await fetch(current.server + '/api/auth/logout', {...request, method:'POST', signal:AbortSignal.timeout(8000), headers:{'Content-Type':'application/json',Authorization:'Bearer ' + secret}, body:'{}'});
       if (version !== revision || identity !== current || !response.ok) return false;
-      revoked = true; accessToken = null; return true;
+      revoked = true; accessToken = null; accessRevision++; return true;
     } catch { return false; }
     finally { if (version === revision && identity === current) logoutPending = false; }
   }

@@ -445,8 +445,19 @@ function attachRdpGateway(server, { path: wsPath = '/ws/rdp', maxSessionsPerUser
     const origin = requestOrigin(req);
     // Consume even a malformed or mismatched origin to prevent retries.
     const ticket = rdpTickets.consume(url.searchParams.get('ticket'), req.socket.remoteAddress || '', origin.valid ? origin.origin : Symbol('invalid origin'));
-    const user = ticket && db.prepare('SELECT id, username, role, disabled, must_change_password, token_version FROM users WHERE id = ?').get(ticket.userId);
-    if (!user || user.disabled || user.must_change_password || user.token_version !== ticket.tokenVersion || !validBoundSession(ticket.userId, ticket.tokenVersion, ticket.sessionId)) {
+    let user, sessionValid;
+    try {
+      user = ticket && db.prepare('SELECT id, username, role, disabled, must_change_password, token_version FROM users WHERE id = ?').get(ticket.userId);
+      sessionValid = !!user && !user.disabled && !user.must_change_password && user.token_version === ticket.tokenVersion && validBoundSession(ticket.userId, ticket.tokenVersion, ticket.sessionId);
+    } catch {
+      // Upgrade callbacks are outside Express error handling. A database
+      // failure must reject this already-consumed ticket, not crash the server
+      // or let an unverified session through.
+      console.error('[rdp] проверка сеанса недоступна');
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    if (!sessionValid) {
       console.warn('[rdp] отказ в upgrade: невалидный или отсутствующий токен');
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();

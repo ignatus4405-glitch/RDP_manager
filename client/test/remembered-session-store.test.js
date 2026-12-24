@@ -55,3 +55,25 @@ test('locked-exit cleanup fails closed if encrypted session cannot be checked',a
  const unavailable=createRememberedSessionStore({safeStorage:{...crypt,isEncryptionAvailable:()=>false},directory,platform:'win32',now:()=>1000});
  await assert.rejects(unavailable.removeIfSession(scope,val.sessionId),/Windows/);assert.deepEqual(await good.get(scope),val);
 });
+
+test('opt-in direct DPAPI reads legacy safeStorage records and writes a separate tagged format',async t=>{
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'rdpm-direct-store-'));t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ let protects=0,unprotects=0;
+ const direct={protect:async value=>{protects++;return Buffer.from(value).map(x=>x^0x62);},unprotect:async value=>{unprotects++;return Buffer.from(value).map(x=>x^0x62);}};
+ const legacy=createRememberedSessionStore({safeStorage:crypt,directory,platform:'win32',now:()=>1000});
+ const store=createRememberedSessionStore({safeStorage:crypt,directDpapi:direct,directory,platform:'win32',now:()=>1000});
+ await legacy.put(scope,val);assert.deepEqual(await store.get(scope),val);assert.equal(unprotects,0);
+ await store.put(scope,val);assert.equal(protects,1);assert.deepEqual(await store.get(scope),val);assert.equal(unprotects,1);
+ await assert.rejects(legacy.get(scope),/расшифровать/);
+ assert.equal(await store.removeIfSession(scope,'z'.repeat(43)),false);assert.equal(await store.removeIfSession(scope,val.sessionId),true);
+});
+test('direct DPAPI failures never fall back to legacy or replace an existing saved session',async t=>{
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'rdpm-direct-fail-'));t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ const legacy=createRememberedSessionStore({safeStorage:crypt,directory,platform:'win32',now:()=>1000});await legacy.put(scope,val);
+ const failed=createRememberedSessionStore({safeStorage:crypt,directory,platform:'win32',now:()=>1000,directDpapi:{protect:async()=>{throw Error('failed');},unprotect:async()=>{throw Error('failed');}}});
+ await assert.rejects(failed.put(scope,{...val,refreshToken:'z'.repeat(43)}));assert.deepEqual(await legacy.get(scope),val);
+ const direct={protect:async value=>Buffer.from(value),unprotect:async()=>{throw Error('failed');}};
+ const store=createRememberedSessionStore({safeStorage:crypt,directory,platform:'win32',now:()=>1000,directDpapi:direct});await store.put(scope,val);
+ await assert.rejects(store.get(scope),/расшифровать/);await assert.rejects(store.removeIfSession(scope,val.sessionId),/расшифровать/);
+ assert.equal((await fs.readdir(directory)).length,1);
+});

@@ -36,3 +36,16 @@ test('prompt cancelled by lock discards an already-sent value',async()=>{
  child.emit('message',{type:'result',value:{canceled:false,value:'private'}});guard.lock();guard.unlock();child.emit('close',0);
  assert.deepEqual(await pending,{canceled:true,value:undefined});assert.equal(guard.activeCount(),0);
 });
+
+test('worker result is rejected if the process crashes or is terminated after sending it',async()=>{
+ for(const [code,signal] of [[1,null],[null,'SIGTERM']]){
+  const a=setup(),pending=a.isolated.showPrompt(a.parent,{title:'input',message:'question',defaultValue:''}),child=a.children[0];
+  child.emit('message',{type:'result',value:{canceled:false,value:'private'}});
+  child.emit('close',code,signal);await assert.rejects(pending,/завершился с ошибкой/);assert.equal(a.enabled(),true);
+ }
+});
+test('a failed helper cannot grant confirmation through the native dialog guard',async()=>{
+ const a=setup(),guard=createNativeDialogGuard(a.isolated),pending=guard.showMessageBox(a.parent,{buttons:['Cancel','OK'],cancelId:0}),child=a.children[0];
+ child.emit('message',{type:'result',value:{response:1}});child.emit('close',1,null);
+ await assert.rejects(pending,/завершился с ошибкой/);assert.equal(guard.activeCount(),0);
+});

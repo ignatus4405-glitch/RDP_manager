@@ -63,7 +63,15 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
     if (name==='request_file_contents' && value.flags===2) { contentRequests.push({position:value.position,size:value.size}); trace('request',{position:value.position,size:value.size}); }
     if (name==='files_available_callback') {
       const callback=value;
-      value=(files,clipDataId)=>{trace('remote-files',{count:files?.length ?? 0,clipDataId,files:Array.from(files||[]).map(f=>({name:f.name,path:f.path,isDirectory:f.isDirectory,fileSize:f.fileSize}))});return callback(files,clipDataId);};
+      value=(files,clipDataId)=>{trace('remote-files',{count:files?.length ?? 0,clipDataId,files:Array.from(files||[]).map(f=>({name:f.name,path:f.path,isDirectory:f.isDirectory,size:f.size,lastModified:f.lastModified}))});return callback(files,clipDataId);};
+    }
+    if (name==='locks_expired_callback') {
+      const callback=value;
+      value=ids=>{trace('locks-expired',{ids:Array.from(ids||[])});return callback(ids);};
+    }
+    if (name==='file_contents_response_callback') {
+      const callback=value;
+      value=response=>{trace('response',{streamId:response.streamId,isError:response.isError,length:response.data?.length});return callback(response);};
     }
     return new iron.Extension(name,value);
   }
@@ -223,13 +231,21 @@ test('real bidirectional Windows RDP clipboard file streams', {timeout:300000,sk
       for(const event of [key.keyPressed(0x1d),key.keyPressed(0x2f),key.keyReleased(0x2f),key.keyReleased(0x1d)]) tx.addEvent(event);
       session.applyInputs(tx);
     }
-    await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote paste and file offer',120000);
+    await waitFor(()=>fs.existsSync(path.join(work,'paste-complete')),'remote paste',120000);
     assert.ok(reads>0,'Windows did not request local file contents via CLIPRDR');
     assert.deepEqual(fs.readFileSync(path.join(work,'received.bin')),localBytes,'remote paste differs from local file');
     console.log(`Verified client-to-Windows ${folderMode?'Explorer folder paste':explorerMode?'Explorer paste':'OLE file stream'}: ${localBytes.length} bytes, ${reads} reads, ${Date.now()-sendStarted} ms`);
-    const remoteName=folderMode?'nested.bin':'remote.bin';
-    await waitFor(()=>remoteOffer?.files.some(file=>file.name===remoteName),'remote file descriptor');
     currentOffer=null;
+    fs.writeFileSync(path.join(work,'remote-offer-allowed'),'done');
+    await waitFor(()=>fs.existsSync(path.join(work,'offered')),'remote file offer');
+    const remoteName=folderMode?'nested.bin':'remote.bin';
+    try {
+      await waitFor(()=>remoteOffer?.files.some(file=>file.name===remoteName),'remote file descriptor');
+    } catch (error) {
+      // Only synthetic fixture names and protocol state, never file contents.
+      console.log('Clipboard event trace: '+JSON.stringify(clipboardTrace));
+      throw error;
+    }
     const index=remoteOffer.files.findIndex(file=>file.name===remoteName);
     const expected=fs.readFileSync(folderMode?path.join(work,'remote-folder','sub','nested.bin'):path.join(work,'remote.bin'));
     if (folderMode) {

@@ -117,7 +117,10 @@ function createSshSession({ verifyHost, emit, chooseUpload, chooseDownload, conf
     if (current !== state) throw new Error('SSH-сеанс закрыт.');
     return { path: realpath, parent: path.dirname(realpath), files: files.filter(Boolean) };
   }
-  async function transferBetween(id, localDirectory, remoteDirectory, name, direction) {
+  function ensureAuthorized(authorized) {
+    if (typeof authorized !== 'function' || authorized() !== true) throw new Error('Состояние блокировки изменилось; передача не начата.');
+  }
+  async function transferBetween(id, localDirectory, remoteDirectory, name, direction, authorized = () => true) {
     const state = get(id, 'sftp');
     validPath(localDirectory); validPath(remoteDirectory); validName(name, direction === 'download' && process.platform === 'win32');
     if (!path.isAbsolute(localDirectory) || !remoteDirectory.startsWith('/')) throw new Error('Укажите абсолютные пути каталогов.');
@@ -134,14 +137,14 @@ function createSshSession({ verifyHost, emit, chooseUpload, chooseDownload, conf
         const dest = await remoteStat(remote); ensureOpen();
         if (dest && !dest.isFile()) throw new Error('На сервере уже существует не обычный файл с таким именем.');
         if (dest && !await confirmOverwrite(remote, 'remote')) return { cancelled: true };
-        ensureOpen();
+        ensureOpen(); ensureAuthorized(authorized);
         await new Promise((resolve, reject) => state.sftp.fastPut(local, remote, { step: (done, _chunk, total) => send(state, 'progress', { done, total, direction }) }, (err) => err ? reject(err) : resolve()));
       } else {
         const source = await remoteStat(remote); if (!source?.isFile()) throw new Error('Выберите обычный файл на сервере.');
         const dest = await localStat(local); ensureOpen();
         if (dest && !dest.isFile()) throw new Error('Локально уже существует не обычный файл с таким именем.');
         if (dest && !await confirmOverwrite(local, 'local')) return { cancelled: true };
-        ensureOpen();
+        ensureOpen(); ensureAuthorized(authorized);
         tmp = path.join(localDirectory, `.${crypto.randomUUID()}.sftp-part`);
         await new Promise((resolve, reject) => state.sftp.fastGet(remote, tmp, { step: (done, _chunk, total) => send(state, 'progress', { done, total, direction }) }, (err) => err ? reject(err) : resolve()));
         ensureOpen();
@@ -189,7 +192,9 @@ function createSshSession({ verifyHost, emit, chooseUpload, chooseDownload, conf
     if (current !== state) throw new Error('SSH-сеанс закрыт.');
     return { ok: true };
   }
-  async function pasteFiles(id, remoteDirectory) {
+  async function pasteFiles(id, remoteDirectory, authorized = () => true) {
+    let started = false;
+    const beginBatch = () => { if (started) return true; ensureAuthorized(authorized); started = true; return true; };
     const state = get(id, 'sftp'); validPath(remoteDirectory);
     if (!remoteDirectory.startsWith('/')) throw new Error('Укажите абсолютный путь на сервере.');
     if (state.busy) throw new Error('Другая передача ещё выполняется.');
@@ -208,14 +213,14 @@ function createSshSession({ verifyHost, emit, chooseUpload, chooseDownload, conf
     for (const file of files) {
       if (current !== state) throw new Error('SSH-сеанс закрыт.');
       let result;
-      try { result = await transferBetween(id, path.dirname(file), remoteDirectory, path.basename(file), 'upload'); }
+      try { result = await transferBetween(id, path.dirname(file), remoteDirectory, path.basename(file), 'upload', beginBatch); }
       catch (error) { if (count) throw new Error(`Передано файлов: ${count}. Ошибка: ${error.message}`); throw error; }
       if (result.cancelled) return { cancelled: true, count };
       count++;
     }
     return { ok: true, count };
   }
-  async function transfer(id, remote, direction) {
+  async function transfer(id, remote, direction, authorized = () => true) {
     const state = get(id, 'sftp'); validPath(remote);
     if (state.busy) throw new Error('Другая передача ещё выполняется.');
     state.busy = true; let tmp = null;
@@ -231,10 +236,12 @@ function createSshSession({ verifyHost, emit, chooseUpload, chooseDownload, conf
         }));
         if (existing && (existing.isDirectory() || !await confirmOverwrite(target))) return { cancelled: true };
         if (current !== state) throw new Error('SSH-сеанс закрыт.');
+        ensureAuthorized(authorized);
         await new Promise((resolve, reject) => state.sftp.fastPut(local, target, { step: (done, _chunk, total) => send(state, 'progress', { done, total, direction }) }, (err) => err ? reject(err) : resolve()));
       } else if (direction === 'download') {
         const local = await chooseDownload(path.posix.basename(remote)); if (!local) return { cancelled: true };
         if (current !== state) throw new Error('SSH-сеанс закрыт.');
+        ensureAuthorized(authorized);
         tmp = path.join(path.dirname(local), `.${path.basename(local)}.${crypto.randomUUID()}.part`);
         await new Promise((resolve, reject) => state.sftp.fastGet(remote, tmp, { step: (done, _chunk, total) => send(state, 'progress', { done, total, direction }) }, (err) => err ? reject(err) : resolve()));
         if (current !== state) throw new Error('SSH-сеанс закрыт.');

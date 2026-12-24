@@ -134,6 +134,48 @@ jobs:
             exit $code
           }
 
+      - name: Windows DPAPI — запрет автовхода после аварии (прототип)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-lock-recovery-crash-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$details"
+            exit $code
+          }
+
+      - name: Прямой DPAPI после аварии (эксперимент)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual C++ build tools not found' }
+          $envscript = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $env:RDP_DIRECT_DPAPI_FIXTURE = Join-Path $env:RUNNER_TEMP 'rdp-direct-dpapi-fixture.exe'
+          $output = cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 client\windows\direct-dpapi-prototype.cpp /Fe:`"$env:RDP_DIRECT_DPAPI_FIXTURE`" /link crypt32.lib" 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { throw "Direct DPAPI fixture build failed: $code" }
+          $output = & node client/test/integration/windows-direct-dpapi-crash-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::Direct DPAPI crash smoke failed: $details"
+            exit $code
+          }
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-direct-dpapi-migration-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::Direct DPAPI migration smoke failed: $details"
+            exit $code
+          }
+
       - name: Отмена настоящих Windows-диалогов при блокировке (прототип)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -162,10 +204,46 @@ jobs:
             exit $code
           }
 
+      - name: Экспериментальный источник активности Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual C++ build tools not found' }
+          $envscript = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $test = Join-Path $env:RUNNER_TEMP 'app-idle-hook-filter-test.exe'
+          $env:RDP_IDLE_HOOK_FIXTURE = Join-Path $env:RUNNER_TEMP 'app-idle-hook-fixture.exe'
+          $env:RDP_IDLE_INJECTION_FIXTURE = Join-Path $env:RUNNER_TEMP 'app-idle-injected-key-test.exe'
+          $output = cmd /c "`"$envscript`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook-test.cpp /Fe:`"$test`" /link user32.lib && `"$test`" && cl /nologo /EHsc /std:c++17 client\windows\app-idle-hook.cpp /Fe:`"$env:RDP_IDLE_HOOK_FIXTURE`" /link user32.lib && cl /nologo /EHsc /std:c++17 client\windows\app-idle-injected-key-test.cpp /Fe:`"$env:RDP_IDLE_INJECTION_FIXTURE`" /link user32.lib" 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::Native helper build or filter test failed: $details"
+            exit $code
+          }
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-windows-activity-source-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::Native helper smoke failed: $details"
+            exit $code
+          }
+          $output = & node_modules/.bin/electron.cmd client/test/integration/electron-windows-activity-lock-smoke.js 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $details = (($output | Select-Object -Last 30 | ForEach-Object { $_.ToString() }) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::Native activity coordinator smoke failed: $details"
+            exit $code
+          }
+
       - name: Проверка сертификата на настоящем Windows RDP
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $env:RDP_IDLE_HOOK_FIXTURE = Join-Path $env:RUNNER_TEMP 'app-idle-hook-fixture.exe'
           $env:RDP_CLIPBOARD_WINDOWS_TEST = '1'
           $env:RDP_CLIPBOARD_EXPLORER_TEST = '1'
           $env:RDP_CLIPBOARD_LOCAL_EXPLORER_TEST = '1'

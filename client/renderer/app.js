@@ -9,7 +9,8 @@ const DEFAULT_SERVER = browserOrigin || 'http://localhost:8720';
 
 const state = {
   serverUrl: (localStorage.getItem('rdp_server_url') || DEFAULT_SERVER).replace(/\/+$/, ''),
-  token: sessionStorage.getItem('rdp_token') || null,
+  // Never read a persisted access token before recovery authorizes restore.
+  token: null,
   user: null,
   typeFilter: '',
   connections: [],
@@ -42,10 +43,6 @@ const managedSession = window.createManagedSession({
     if (id) sessionStorage.setItem('rdp_session_id', id); else sessionStorage.removeItem('rdp_session_id');
   },
 });
-if (state.token && sessionStorage.getItem('rdp_session_id')) {
-  // Persisted refresh is recovered separately through protected storage.
-  managedSession.replace(state.serverUrl, {token:state.token, session_id:sessionStorage.getItem('rdp_session_id')});
-}
 
 // A confirmation must not authorize an action after the account/server changed.
 async function confirmCurrentAction(message) {
@@ -64,7 +61,7 @@ const lockSettingsUI = window.createLockSettingsUI?.({
 });
 
 const sessionReauth = window.createSessionReauth({
-  document, fetch:(...args) => fetch(...args),
+  document, lockInteraction:window.rdpManager?.lockInteraction, fetch:(...args) => fetch(...args),
   identity: () => ({
     token:state.token, server:state.serverUrl, epoch:managedSession.epoch(), sessionId:managedSession.sessionId(),
     username:state.user?.username || sessionStorage.getItem('rdp_session_username'),
@@ -152,6 +149,21 @@ function toast(message, isError = false) {
 async function api(path, opts = {}) {
   if (managedSession.isClosing()) throw new Error('Выполняется выход из системы');
   const server = state.serverUrl, epoch = managedSession.epoch();
+  // Never replay a mutation approved before a lock after that security
+  // transition. A request already delivered to the server cannot be undone.
+  const method = String(opts.method || 'GET').toUpperCase();
+  const lockBridge = typeof window !== 'undefined' ? window.rdpManager?.lockInteraction : null;
+  const guarded = !!lockBridge && !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  let lockRevision = null;
+  async function checkLockRevision(initial = false) {
+    if (!guarded) return;
+    let current;
+    try { current = await lockBridge.revision(); } catch { throw new Error('Не удалось проверить состояние блокировки.'); }
+    if (!Number.isSafeInteger(current) || (!initial && current !== lockRevision)) throw new Error('Состояние блокировки изменилось. Повторите действие.');
+    if (initial) lockRevision = current;
+    if (managedSession.epoch() !== epoch || state.serverUrl !== server || managedSession.isClosing()) throw new Error('Сеанс изменился');
+  }
+  if (guarded) await checkLockRevision(true);
   async function send(token) {
     return fetch(server + '/api' + path, {
       method: opts.method || 'GET',
@@ -165,11 +177,14 @@ async function api(path, opts = {}) {
   let res = await send(firstToken);
   if (managedSession.epoch() !== epoch) throw new Error('Сеанс изменился');
   if (res.status === 401 && firstToken && (path !== '/change-password' || managedSession.sessionId()) && state.serverUrl === server && !managedSession.isClosing()) {
+    await checkLockRevision();
     let renewed = await managedSession.refresh(firstToken);
     if (!renewed && managedSession.sessionId() && managedSession.epoch() === epoch && !managedSession.isClosing()) {
+      await checkLockRevision();
       renewed = await sessionReauth.open(firstToken);
     }
     if (renewed) {
+      await checkLockRevision();
       if (state.serverUrl !== server || managedSession.epoch() !== epoch || managedSession.isClosing()) throw new Error('Сеанс изменился');
       res = await send(state.token);
     }
@@ -798,7 +813,7 @@ let rdpClipboardTimer = null;
 let rdpClipboardSyncing = false;
 let rdpClipboardForcePending = false;
 let rdpClipboardGeneration = 0;
-const rdpClipboardState = { ignoreLocal: null, lastPushed: null, suspendedText: null, localFiles: false, receiving: false, lastRich: null, ignoreRich: null, writingRemote: false };
+const rdpClipboardState = { ignoreLocal: null, lastPushed: null, suspendedText: null, localFiles: false, receiving: false, lastRich: null, ignoreRich: null, writingRemote: 0 };
 let rdpFileTransfer = null;
 const rdpVirtualOffers = new Map();
 window.rdpManager?.fileTransfer?.onVirtualRead(async (request) => {
@@ -947,7 +962,7 @@ function stopRdpClipboardSync() {
   rdpClipboardState.receiving = false;
   rdpClipboardState.lastRich = null;
   rdpClipboardState.ignoreRich = null;
-  rdpClipboardState.writingRemote = false;
+  rdpClipboardState.writingRemote = 0;
   window.rdpManager?.fileTransfer?.resetClipboardFiles().catch(() => {});
 }
 
@@ -961,11 +976,16 @@ function setupRdpClipboard(builder, isCurrent = () => true) {
         .filter((item) => ['text/plain', 'text/html', 'image/png'].includes(item.type));
       if (!entries.length) return;
       if (window.rdpManager?.fileTransfer?.writeRich) {
-        rdpClipboardState.writingRemote = true;
+        // Multiple remote updates may overlap. A completed older write must
+        // not resume local polling while another write is still in flight.
+        const generation = rdpClipboardGeneration;
+        rdpClipboardState.writingRemote++;
         try {
           const signature = await window.rdpManager.fileTransfer.writeRich(entries);
-          if (isCurrent()) rdpClipboardState.ignoreRich = signature;
-        } finally { if (isCurrent()) rdpClipboardState.writingRemote = false; }
+          if (isCurrent() && generation === rdpClipboardGeneration) rdpClipboardState.ignoreRich = signature;
+        } finally {
+          if (isCurrent() && generation === rdpClipboardGeneration) rdpClipboardState.writingRemote--;
+        }
       } else {
         const text = entries.find((item) => item.type === 'text/plain')?.value;
         if (typeof text === 'string') {
@@ -1849,60 +1869,66 @@ getCurrentVersion();
 /* ================= Автовход по сохранённой сессии ================= */
 (async function restoreSession() {
   loginInProgress = true; $('btnLogin').disabled = true;
-  let recovery;
-  try { recovery = await recoveryGate.initialize(); }
-  catch { recovery = {restoreAllowed:false}; }
-  finally { loginInProgress = false; $('btnLogin').disabled = false; }
-  if (!recovery?.restoreAllowed) {
-    managedSession.clear();
-    $('loginError').textContent = 'Для безопасности требуется вход с паролем.';
-    return;
-  }
-  const savedPointer = remembered.pointer();
-  if (canRememberLogin && savedPointer && savedPointer.server === state.serverUrl) {
-    loginInProgress = true; $('btnLogin').disabled = true;
+  try {
+    let recovery;
+    try { recovery = await recoveryGate.initialize(); }
+    catch { recovery = {restoreAllowed:false}; }
+    if (!recovery?.restoreAllowed) {
+      managedSession.clear();
+      sessionStorage.removeItem('rdp_session_username'); sessionStorage.removeItem('rdp_session_user_id');
+      $('loginError').textContent = 'Для безопасности требуется вход с паролем.';
+      return;
+    }
+    // sessionStorage can survive renderer reload; read it only after the
+    // main-process recovery service has approved automatic restoration.
+    state.token = sessionStorage.getItem('rdp_token') || null;
+    const existingSessionId = sessionStorage.getItem('rdp_session_id');
+    if (state.token && existingSessionId) managedSession.replace(state.serverUrl, {token:state.token, session_id:existingSessionId});
+    const savedPointer = remembered.pointer();
+    if (canRememberLogin && savedPointer && savedPointer.server === state.serverUrl) {
+      try {
+        await checkServerBeforeLogin(savedPointer.server);
+        const saved = await remembered.take({server:savedPointer.server, sessionId:savedPointer.sessionId});
+        if (!saved) throw new Error('Сохранённый сеанс отсутствует.');
+        const response = await fetch(saved.scope.server + '/api/auth/refresh', {
+          method:'POST', credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(8000),
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify({refresh_token:saved.refreshToken}),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || typeof data.token !== 'string' || typeof data.refresh_token !== 'string' || data.session_id !== saved.sessionId) throw new Error('Сохранённый сеанс истёк или был отозван.');
+        const me = await fetch(saved.scope.server + '/api/me', {headers:{Authorization:'Bearer ' + data.token}, credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(8000)});
+        const profile = await me.json().catch(() => ({}));
+        if (!me.ok || profile.user?.id !== saved.scope.userId || profile.user?.username !== saved.scope.userName || profile.user?.must_change_password) throw new Error('Учётная запись сеанса изменилась.');
+        const recoveryBinding = await recoveryGate.bind(saved.scope.server, data.token);
+        if (!recoveryBinding.ok) throw new Error('Не удалось закрепить сеанс.');
+        managedSession.replace(saved.scope.server, data); state.user = profile.user;
+        sessionStorage.setItem('rdp_session_username', profile.user.username); sessionStorage.setItem('rdp_session_user_id', String(profile.user.id));
+        if (!await recoveryGate.activate(saved.scope.server, data.token)) throw new Error('Не удалось включить защиту сеанса.');
+        // Keep memory login even if the disk write fails; do not claim it is remembered.
+        try { await remembered.save(saved.scope, data); }
+        catch { toast('Не удалось обновить сохранённый вход. При следующем запуске понадобится пароль.', true); }
+        $('rememberLogin').checked = true;
+        await enterApp(); return;
+      } catch {
+        managedSession.clear(); state.user = null; void recoveryGate.endSession?.();
+        $('loginError').textContent = 'Не удалось восстановить сохранённый вход. Войдите с паролем.';
+        return;
+      }
+    }
+    if (!state.token) return;
     try {
-      await checkServerBeforeLogin(savedPointer.server);
-      const saved = await remembered.take({server:savedPointer.server, sessionId:savedPointer.sessionId});
-      if (!saved) throw new Error('Сохранённый сеанс отсутствует.');
-      const response = await fetch(saved.scope.server + '/api/auth/refresh', {
-        method:'POST', credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(8000),
-        headers:{'Content-Type':'application/json'}, body:JSON.stringify({refresh_token:saved.refreshToken}),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || typeof data.token !== 'string' || typeof data.refresh_token !== 'string' || data.session_id !== saved.sessionId) throw new Error('Сохранённый сеанс истёк или был отозван.');
-      const me = await fetch(saved.scope.server + '/api/me', {headers:{Authorization:'Bearer ' + data.token}, credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(8000)});
-      const profile = await me.json().catch(() => ({}));
-      if (!me.ok || profile.user?.id !== saved.scope.userId || profile.user?.username !== saved.scope.userName || profile.user?.must_change_password) throw new Error('Учётная запись сеанса изменилась.');
-      const recoveryBinding = await recoveryGate.bind(saved.scope.server, data.token);
+      const { user } = await api('/me');
+      const recoveryBinding = await recoveryGate.bind(state.serverUrl, state.token);
       if (!recoveryBinding.ok) throw new Error('Не удалось закрепить сеанс.');
-      managedSession.replace(saved.scope.server, data); state.user = profile.user;
-      sessionStorage.setItem('rdp_session_username', profile.user.username); sessionStorage.setItem('rdp_session_user_id', String(profile.user.id));
-      if (!await recoveryGate.activate(saved.scope.server, data.token)) throw new Error('Не удалось включить защиту сеанса.');
-      // Keep memory login even if the disk write fails; do not claim it is remembered.
-      try { await remembered.save(saved.scope, data); }
-      catch { toast('Не удалось обновить сохранённый вход. При следующем запуске понадобится пароль.', true); }
-      $('rememberLogin').checked = true;
-      await enterApp(); return;
+      state.user = user;
+      if (!await recoveryGate.activate(state.serverUrl, state.token)) throw new Error('Не удалось включить защиту сеанса.');
+      sessionStorage.setItem('rdp_session_username', user.username); sessionStorage.setItem('rdp_session_user_id', String(user.id));
+      await enterApp();
     } catch {
       managedSession.clear(); state.user = null; void recoveryGate.endSession?.();
-      $('loginError').textContent = 'Не удалось восстановить сохранённый вход. Войдите с паролем.';
-      return;
-    } finally { loginInProgress = false; $('btnLogin').disabled = false; }
-  }
-  if (!state.token) return;
-  try {
-    const { user } = await api('/me');
-    const recoveryBinding = await recoveryGate.bind(state.serverUrl, state.token);
-    if (!recoveryBinding.ok) throw new Error('Не удалось закрепить сеанс.');
-    state.user = user;
-    if (!await recoveryGate.activate(state.serverUrl, state.token)) throw new Error('Не удалось включить защиту сеанса.');
-    sessionStorage.setItem('rdp_session_username', user.username); sessionStorage.setItem('rdp_session_user_id', String(user.id));
-    enterApp();
-  } catch {
-    managedSession.clear(); state.user = null; void recoveryGate.endSession?.();
-    toast('Не удалось связаться с сервером. Войдите снова.', true);
-  }
+      toast('Не удалось связаться с сервером. Войдите снова.', true);
+    }
+  } finally { loginInProgress = false; $('btnLogin').disabled = false; }
 })();
 
 window.passwordStrength.bind($('requiredNewPassword'), $('requiredPasswordHint'));
